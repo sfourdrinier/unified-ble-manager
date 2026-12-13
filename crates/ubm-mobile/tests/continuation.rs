@@ -992,34 +992,64 @@ async fn pristine_apple_restored_native_setup_collects_before_att_completion_wit
             ubm_mobile::IngressStatus::Accepted
         );
     }
-    // Observe durable intake, not a clock delay or an immutable prepare taken
-    // too early. All three values must be journaled while ATT is still held.
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    // Restoration may contribute a control alongside the registrations. Count
+    // actual values across immutable pages, leaving the last page pinned through
+    // disposal. A record count alone cannot establish which notifications arrived.
+    const ID: &str = "pristine-apple";
+    let expected = [(HR_MEASUREMENT, "AEg="), (CP, "8AMABg=="), (DATA, "AAEC")];
+    let prepare = || {
+        let reader = engine.clone();
+        observe_recording(move || reader.recording_prepare(ID, 100, 65536))
+    };
+    let prepared = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut remaining = expected.to_vec();
+        let mut registrations = enabled.len();
         loop {
-            if engine.recording_status("pristine-apple").unwrap()["records"] == 6 {
-                break;
+            let reader = engine.clone();
+            let status = observe_recording(move || reader.recording_status(ID)).await;
+            assert_eq!(status["lostRecords"], 0);
+            assert_eq!(status["collectionFailure"], serde_json::Value::Null);
+            // Avoid cursor writes while the journal cannot yet contain all values.
+            if status["records"].as_u64().unwrap() < (registrations + remaining.len()) as u64 {
+                tokio::task::yield_now().await;
+                continue;
             }
-            tokio::task::yield_now().await;
+            let page = prepare().await;
+            for entry in page["records"].as_array().unwrap() {
+                match entry["record"]["t"].as_str().unwrap() {
+                    "restored" => assert_eq!(entry["record"]["peers"][0]["peerId"], PEER),
+                    "consumer-registration" => {
+                        registrations = registrations.checked_sub(1).expect("extra registration");
+                    }
+                    "value" => {
+                        let index = remaining
+                            .iter()
+                            .position(|(characteristic, bytes)| {
+                                entry["metadata"]["consumer"]["selector"]["characteristicUuid"]
+                                    == *characteristic
+                                    && entry["record"]["valueB64"] == *bytes
+                            })
+                            .expect("unexpected or duplicate durable notification");
+                        remaining.swap_remove(index);
+                    }
+                    other => panic!("unexpected journal record {other}"),
+                }
+            }
+            if remaining.is_empty() {
+                assert_eq!(registrations, 0);
+                break page;
+            }
+            assert_eq!(prepare().await, page);
+            let reader = engine.clone();
+            observe_recording(move || {
+                reader.recording_acknowledge(ID, page["token"].as_str().unwrap())
+            })
+            .await;
         }
     })
     .await
     .expect("three native values must reach the journal before ATT completion");
     assert_eq!(radio.count(RequestKind::Write), 1);
-    let prepared = engine
-        .recording_prepare("pristine-apple", 100, 65536)
-        .unwrap();
-    let records = prepared["records"].as_array().unwrap();
-    for (characteristic, bytes) in [(HR_MEASUREMENT, "AEg="), (CP, "8AMABg=="), (DATA, "AAEC")] {
-        assert!(
-            records.iter().any(|entry| {
-                entry["record"]["t"] == "value"
-                    && entry["record"]["valueB64"] == bytes
-                    && entry["metadata"]["consumer"]["selector"]["characteristicUuid"]
-                        == characteristic
-            }),
-            "missing durable value for {characteristic}: {prepared}"
-        );
-    }
     assert_eq!(
         radio.answer(stop_id, RadioCompletion::Unit),
         ubm_mobile::CompletionStatus::Delivered
@@ -1048,13 +1078,8 @@ async fn pristine_apple_restored_native_setup_collects_before_att_completion_wit
         .unwrap();
     assert_eq!(disposal["disposed"], true, "{disposal}");
     assert_eq!(disposal["disposeFailure"], serde_json::Value::Null);
-    assert_eq!(
-        engine
-            .recording_prepare("pristine-apple", 100, 65536)
-            .unwrap(),
-        prepared
-    );
-    engine.recording_stop("pristine-apple").unwrap();
+    assert_eq!(prepare().await, prepared);
+    engine.recording_stop(ID).unwrap();
     host.shutdown().await;
     assert_eq!(radio.count(RequestKind::DisableNotifications), 3);
     assert_eq!(radio.count(RequestKind::Disconnect), 1);
