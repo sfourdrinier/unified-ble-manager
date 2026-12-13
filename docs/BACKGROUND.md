@@ -1286,7 +1286,9 @@ platform permissions, service and restoration arrangements described above.
 - Android applications call
   `RustCoreProcessHost.shared(context).openNativeSession(owner, expectedWireRevision, executor, onWake, completion)`.
   Keep the executor available. A per-owner queue serializes delivery even on a
-  pool and rejects overload once 128 requests are outstanding.
+  pool and rejects overload once 128 requests are outstanding. Android
+  schedules an initial coalesced wake after delivering the handle. Drain
+  even if it is empty so events queued during admission are observed.
 - Apple applications call
   `UnifiedBleRustCoreSessions.shared.openNativeSession(owner:expectedWireRevision:onWake:completion:)`.
   Asynchronous replies and wakes use a private serial queue.

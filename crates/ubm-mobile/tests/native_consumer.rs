@@ -1,7 +1,10 @@
 // crates/ubm-mobile/tests/native_consumer.rs
 mod common;
 use common::{self as test_common, Reply, Scripted};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use ubm_mobile::{
     MobilePlatform, OrderedEnd, OrderedRecord, OrderedRegistration,
     OrderedSourceGeneration as SourceGeneration, RadioCompletion, RadioRequest,
@@ -9,7 +12,6 @@ use ubm_mobile::{
 use ubm_mobile::{MobileSession, RadioIngress, RequestKind};
 
 use serde_json::{Value, json};
-use std::sync::Mutex;
 
 async fn request(session: &ubm_mobile::MobileSession, args: &Value) -> Value {
     let (send, recv) = tokio::sync::oneshot::channel();
@@ -20,8 +22,27 @@ async fn request(session: &ubm_mobile::MobileSession, args: &Value) -> Value {
     test_common::parse(&recv.await.unwrap())
 }
 
-async fn success(session: &ubm_mobile::MobileSession, args: &Value) -> Value {
-    let reply = request(session, args).await;
+fn handoff_pending(reply: &Value) -> bool {
+    let error = &reply["error"];
+    error["operation"] == "native.consumer"
+        && error["domain"] == "gatt"
+        && error["code"] == "lifecycle.invalid-state"
+}
+
+// The binding may receive the reply before the previous callback returns.
+// Only retry a contended prepare, within the enclosing scenario deadline.
+async fn after_handoff(session: &MobileSession, args: &Value) -> Value {
+    loop {
+        let reply = request(session, args).await;
+        if args["action"] != "prepare" || !handoff_pending(&reply) {
+            return reply;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn success(session: &MobileSession, args: &Value) -> Value {
+    let reply = after_handoff(session, args).await;
     assert_eq!(reply["ok"], true, "{args} => {reply}");
     reply["value"].clone()
 }
@@ -303,7 +324,9 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
     let ack = |batch: &Value| acknowledge("1", batch, "durable");
     success(&session, &ack(&first)).await;
     success(&session, &ack(&first)).await;
-    assert_eq!(request(&session, &action("prepare")).await["ok"], false);
+    assert!(handoff_pending(
+        &request(&session, &action("prepare")).await
+    ));
     if !oversized {
         assert_ne!(success(&session, &action("stop")).await, "released");
         assert_eq!(
@@ -315,11 +338,11 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
     resume.send(()).unwrap();
     if oversized {
         loop {
-            let check = request(&session, &action("prepare")).await;
+            let check = after_handoff(&session, &action("prepare")).await;
             if check["error"]["operation"] == "gatt.ordered.ingress.record-too-large" {
                 break;
             }
-            assert!(check["value"].is_null(), "{check}");
+            assert!(check["ok"] == true && check["value"].is_null(), "{check}");
             tokio::task::yield_now().await;
         }
         let grow = json!({"version":1,"key":"1","action":"increase-capacity","maxBytes":4096});

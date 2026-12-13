@@ -67,8 +67,13 @@ class RustCoreSessions(
   ) = perform("session.open-native", { error -> queue.dispatch { completion(Result.failure(error)) } }) {
     admit(owner, expectedWireRevision, native = true) { id, record ->
       val session = NativeSessionOwner(this, queue, id.toString(), record)
-      host.route(id) { queue.wake { if (owned.contains(id)) onWake() } }
+      // Registration can race a Rust wake that disarms the outbox. As in the
+      // RN drain, always check once after installing the route. Queue the
+      // handle first so even a concurrent wake runs after admission.
+      fun signal() = queue.wake { if (owned.contains(id)) onWake() }
       queue.dispatch { completion(Result.success(session)) }
+      host.route(id) { signal() }
+      signal()
     }
   }
 

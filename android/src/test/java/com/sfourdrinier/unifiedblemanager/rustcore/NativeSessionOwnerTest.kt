@@ -16,6 +16,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeSessionOwnerTest {
+  @Test fun wakeDuringAdmissionReachesTheOwnerAfterItReceivesItsHandle() {
+    val fake = FakeCore()
+    lateinit var host: RustCoreProcessHost
+    val native = object : MobileCorePort by fake {
+      override fun openNativeSession(owner: String, expectedWireRevision: String): String {
+        // The Rust outbox has already disarmed its wake until a drain.
+        host.wake.onWake(8)
+        return """{"sessionId":8}"""
+      }
+    }
+    host = RustCoreProcessHost(native, { unusedRadioHost() }, { _, task -> task.run() }) {}
+    val queue = QueuedExecutor()
+    val trace = mutableListOf<String>()
+    val drained = CapturedSessionReply()
+    lateinit var handle: NativeSessionOwner
+    host.openNativeSession("native", "ubm-mobile-wire/3", queue, {
+      trace.add("wake")
+      handle.drain(20, 4096, drained)
+    }) {
+      handle = it.getOrThrow()
+      trace.add("admitted")
+    }
+    queue.runAll()
+    assertEquals(listOf("admitted", "wake"), trace)
+    assertEquals(fake.drainAnswer, drained.single())
+    assertEquals(1, fake.calls.count { it == "drain:8:20:4096" })
+  }
+
   @Test fun poolCannotReleaseNativeSessionDuringCallbackOrByRawDispose() {
     val fake = FakeCore()
     val disposals = AtomicInteger()
@@ -94,6 +122,7 @@ class NativeSessionOwnerTest {
     process.openNativeSession("recording", "ubm-mobile-wire/3", queue, { wakes++ }) { owner = it.getOrThrow() }
     queue.runAll()
     assertEquals("""{"sessionId":8,"owner":"recording"}""", owner.admissionJson)
+    assertEquals(1, wakes) // Initial outbox check, even when admission was quiet.
     fun module() = RustCoreSessions(native, process, DirectExecutor, {}, { null }, SecureRandom(), {})
     val bridge = module()
     CapturedSessionReply().also { bridge.openSession("screen", "ubm-mobile-wire/3", it) }.single()
@@ -114,9 +143,9 @@ class NativeSessionOwnerTest {
     assertEquals("ownership.denied", foreignDrain.rejection().code)
     process.wake.onWake(8)
     process.wake.onWake(8)
-    assertEquals(0, wakes)
-    queue.runAll()
     assertEquals(1, wakes)
+    queue.runAll()
+    assertEquals(2, wakes)
     val drained = CapturedSessionReply()
     owner.drain(20, 4096, drained)
     queue.runAll()
@@ -149,7 +178,7 @@ class NativeSessionOwnerTest {
     fake.callbacks.last().onResult(released)
     queue.runAll()
     assertNull(retry.single())
-    assertEquals(1, wakes)
+    assertEquals(2, wakes)
     val replay = CapturedSessionReply()
     owner.close(replay)
     val late = CapturedSessionReply()
