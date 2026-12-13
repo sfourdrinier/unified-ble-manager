@@ -83,7 +83,7 @@ async fn spawned_scan_start_counts_as_the_callers_dispatched_radio_request() {
 /// deadline. If compensating stop succeeds, the previous physical scan is
 /// gone too, so every existing member receives a terminal instead of being
 /// left with a membership backed by no radio scan.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn v01_expired_widening_start_ends_existing_members_after_cleanup() {
     let stops = Arc::new(AtomicU64::new(0));
     let starts = AtomicU64::new(0);
@@ -91,11 +91,7 @@ async fn v01_expired_widening_start_ends_existing_members_after_cleanup() {
     let radio = Scripted::new(Box::new(move |request| match request {
         RadioRequest::StartScan { .. } => {
             if starts.fetch_add(1, Ordering::SeqCst) == 1 {
-                // `submit` is synchronous. This makes the OS answer success
-                // after the caller budget while the central's work branch is
-                // already being polled, deterministically reaching the host's
-                // post-start liveness check.
-                std::thread::sleep(Duration::from_millis(60));
+                expire_scan_during_submit();
             }
             Reply::Now(RadioCompletion::Unit)
         }
@@ -118,7 +114,7 @@ async fn v01_expired_widening_start_ends_existing_members_after_cleanup() {
         &call(
             &session_b,
             "scan.start",
-            &json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "b", "budgetMs": 20})
+            &json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "b", "budgetMs": SCAN_EXPIRY_MS})
                 .to_string(),
         )
         .await,
@@ -142,7 +138,7 @@ async fn v01_expired_widening_start_ends_existing_members_after_cleanup() {
 /// V01 cleanup refusal: the replacement scan is still physically alive.
 /// Keep it and the existing membership so that the member's ordinary stop
 /// retries the exact retained operation instead of forgetting the debt.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn v01_expired_widening_start_retains_refused_cleanup_for_retry() {
     let stops = Arc::new(AtomicU64::new(0));
     let starts = AtomicU64::new(0);
@@ -150,7 +146,7 @@ async fn v01_expired_widening_start_retains_refused_cleanup_for_retry() {
     let radio = Scripted::new(Box::new(move |request| match request {
         RadioRequest::StartScan { .. } => {
             if starts.fetch_add(1, Ordering::SeqCst) == 1 {
-                std::thread::sleep(Duration::from_millis(60));
+                expire_scan_during_submit();
             }
             Reply::Now(RadioCompletion::Unit)
         }
@@ -180,7 +176,7 @@ async fn v01_expired_widening_start_retains_refused_cleanup_for_retry() {
         &call(
             &session_b,
             "scan.start",
-            &json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "b", "budgetMs": 20})
+            &json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "b", "budgetMs": SCAN_EXPIRY_MS})
                 .to_string(),
         )
         .await,

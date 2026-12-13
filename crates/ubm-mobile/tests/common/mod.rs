@@ -20,6 +20,18 @@ use ubm_mobile::{
     RequestKind, WakeSink,
 };
 
+pub const SCAN_EXPIRY_MS: u64 = 20;
+
+/// Use with a paused Tokio clock. Freeze the budget through admission, even on a busy runner. Only the
+/// synchronous radio submit may cross the deadline. Yielding here instead
+/// would let the central abandon the request before the radio reports success
+/// and bypass the mobile host's post-acquisition compensation path.
+pub fn expire_scan_during_submit() {
+    tokio::time::resume();
+    std::thread::sleep(Duration::from_millis(SCAN_EXPIRY_MS + 1));
+    tokio::time::pause();
+}
+
 pub const HR_SERVICE: &str = "0000180d-0000-1000-8000-00805f9b34fb";
 pub const HR_MEASUREMENT: &str = "00002a37-0000-1000-8000-00805f9b34fb";
 pub const CCCD: &str = "00002902-0000-1000-8000-00805f9b34fb";
