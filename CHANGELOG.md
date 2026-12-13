@@ -6,12 +6,13 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-12-13
+
 - Add application-owned native notification consumers on Apple, Android and
   Tauri. A host can retain ordered batches across bridge replacement, report
   gaps, and confirm delivery or durable storage independently of JavaScript.
 - Share an established connection across compatible leases without redialing.
   Keep the original mobile connection-loss and service-change causes.
-
 - Fix a race that could keep a joined scan’s terminal evidence busy after
   delivery when another reader was opening a recovery record.
 - Keep native notification receipt times through ordered delivery, retries,

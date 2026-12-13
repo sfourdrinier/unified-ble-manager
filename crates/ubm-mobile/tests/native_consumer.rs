@@ -1,11 +1,12 @@
 // crates/ubm-mobile/tests/native_consumer.rs
 mod common;
 use common::{self as test_common, Reply, Scripted};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use ubm_mobile::{
     MobilePlatform, OrderedEnd, OrderedRecord, OrderedRegistration,
     OrderedSourceGeneration as SourceGeneration, RadioCompletion, RadioRequest,
 };
+use ubm_mobile::{MobileSession, RadioIngress, RequestKind};
 
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -47,26 +48,30 @@ async fn retained_failure_can_be_recovered_after_capacity_refusal() {
     .unwrap();
 }
 
-async fn roundtrip(platform: MobilePlatform, oversized: bool) {
-    let queued = Arc::new(Mutex::new(Vec::<OrderedRecord>::new()));
-    let source = queued.clone();
-    let member = OrderedRegistration {
-        member_id: 0,
-        source_member: 11,
-        epoch: 2,
-    };
-    let radio = Scripted::new(Box::new(move |request| match request {
+type Queues = Arc<Mutex<HashMap<u64, Vec<OrderedRecord>>>>;
+const MEMBER: OrderedRegistration = OrderedRegistration {
+    member_id: 0,
+    source_member: 11,
+    epoch: 2,
+};
+
+fn scripted(source: Queues) -> Arc<Scripted> {
+    Scripted::new(Box::new(move |request| match request {
         RadioRequest::Discover { .. } => Reply::Now(RadioCompletion::DiscoveredScoped {
-            services: test_common::polar_services(),
+            services: {
+                let mut services = test_common::polar_services();
+                services[0].characteristics[0].properties.write = true;
+                services
+            },
             identity: ubm_desktop::boundary::GattSnapshotIdentity {
                 owner: "graph".into(),
                 attachment: 1,
                 revision: 1,
             },
         }),
-        RadioRequest::OrderedOpen { .. } => Reply::Now(RadioCompletion::OrderedOpened {
-            generation: SourceGeneration::Counter(7),
-            members: vec![member],
+        RadioRequest::OrderedOpen { group_id, .. } => Reply::Now(RadioCompletion::OrderedOpened {
+            generation: SourceGeneration::Counter(*group_id),
+            members: vec![MEMBER],
         }),
         RadioRequest::OrderedRetainClaim {
             generation, member, ..
@@ -82,16 +87,23 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
                 ubm_desktop::ObservedDelivery::Notification,
             )),
         ),
-        RadioRequest::OrderedDrain { .. } => {
-            let records = std::mem::take(&mut *source.lock().unwrap());
+        RadioRequest::OrderedDrain { group_id, id, .. } => {
+            let records = source.lock().unwrap().remove(group_id).unwrap_or_default();
             Reply::Now(RadioCompletion::OrderedRecords {
-                batch_id: (!records.is_empty()).then_some(1),
+                batch_id: (!records.is_empty()).then_some(*id),
                 records,
             })
         }
         _ => test_common::polar_responder(request),
-    }));
-    let (host, _) = test_common::open(&radio, platform).await;
+    }))
+}
+
+async fn begin(
+    platform: MobilePlatform,
+    radio: &Arc<Scripted>,
+    peers: &[&str],
+) -> (Arc<ubm_mobile::MobileHost>, MobileSession) {
+    let (host, _) = test_common::open(radio, platform).await;
     let session = host.open_session("native").unwrap();
     test_common::ok(
         &test_common::call(
@@ -101,31 +113,70 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
         )
         .await,
     );
-    host.ingest(ubm_mobile::RadioIngress::Advertisement(
-        ubm_mobile::Advertisement {
-            peer_id: test_common::POLAR.into(),
-            service_uuids: vec!["180D".into()],
-            ..ubm_mobile::Advertisement::default()
-        },
-    ));
+    for peer in peers {
+        host.ingest(ubm_mobile::RadioIngress::Advertisement(
+            ubm_mobile::Advertisement {
+                peer_id: (*peer).into(),
+                service_uuids: vec!["180D".into()],
+                ..ubm_mobile::Advertisement::default()
+            },
+        ));
+    }
     test_common::drain_until(&session, |records| {
-        !test_common::of_type(records, "adv").is_empty()
+        test_common::of_type(records, "adv").len() == peers.len()
     })
     .await;
-    let connected = test_common::ok(&test_common::call(&session, "connection.connect", &serde_json::json!({"peerId":test_common::POLAR,"lease":"lease-1","operationId":"connect"}).to_string()).await);
-    let discovered = test_common::ok(&test_common::call(&session, "gatt.discover", &serde_json::json!({"peerId":test_common::POLAR,"lease":"lease-1","operationId":"discover"}).to_string()).await);
+    (host, session)
+}
 
+async fn invoke(session: &MobileSession, op: &str, args: Value) -> Value {
+    test_common::ok(&test_common::call(session, op, &args.to_string()).await)
+}
+
+async fn reservation(
+    session: &MobileSession,
+    peer: &str,
+    key: &str,
+    size: usize,
+    oversized: bool,
+) -> Value {
+    let args = |op: &str| json!({"peerId":peer,"lease":format!("lease-{peer}"),"operationId":format!("{op}-{key}")});
+    let connected = invoke(session, "connection.connect", args("connect")).await;
+    let discovered = invoke(session, "gatt.discover", args("discover")).await;
+    json!({"version":1,"action":"reserve","key":key,"maxItems":2,"maxBytes":size,"maxAgeMs":50,
+      "declaration":{"kind":"ordered-recording","version":1,"peerId":peer,
+        "connectionGeneration":connected["connectionGeneration"],"databaseGeneration":discovered["databaseGeneration"],
+        "maxItems":8,"maxBytes":if oversized {128} else {size.max(4096)},"maxControls":8,
+        "members":[{"memberId":"0","publicMemberId":"sensor","delivery":null,"preference":null,
+            "selector":{"serviceUuid":"180D","serviceOccurrence":"0","characteristicUuid":"2A37","characteristicOccurrence":"0"}}]}})
+}
+
+fn acknowledge(key: &str, batch: &Value, progress: &str) -> Value {
+    json!({"version":1,"action":"ack","key":key,"batchId":batch["batchId"],"progress":progress})
+}
+
+fn group(reply: &Value) -> u64 {
+    reply["collectionId"].as_str().unwrap().parse().unwrap()
+}
+
+fn wake(host: &ubm_mobile::MobileHost, group_id: u64) {
+    host.ingest(RadioIngress::OrderedWake {
+        generation: SourceGeneration::Counter(group_id),
+        group_id,
+    });
+}
+
+async fn roundtrip(platform: MobilePlatform, oversized: bool) {
+    let queued = Queues::default();
+    let radio = scripted(queued.clone());
+    let (host, session) = begin(platform, &radio, &[test_common::POLAR]).await;
+    let member = MEMBER;
     let bridge = host.open_session("bridge").unwrap();
     let action = |name: &str| json!({"version":1,"action":name,"key":"1"});
     // Deliberately exceed the JSON reply limit on one synthetic route.
     let paged = platform == MobilePlatform::Android;
     let size = if paged { 850_000 } else { 128 };
-    let reserve = json!({"version":1,"action":"reserve","key":"1","maxItems":2,"maxBytes":size,"maxAgeMs":50,
-      "declaration":{"kind":"ordered-recording","version":1,"peerId":test_common::POLAR,
-        "connectionGeneration":connected["connectionGeneration"],"databaseGeneration":discovered["databaseGeneration"],
-        "maxItems":8,"maxBytes":if oversized {128} else {size.max(4096)},"maxControls":8,
-        "members":[{"memberId":"0","publicMemberId":"sensor","delivery":null,"preference":null,
-            "selector":{"serviceUuid":"180D","serviceOccurrence":"0","characteristicUuid":"2A37","characteristicOccurrence":"0"}}]}});
+    let reserve = reservation(&session, test_common::POLAR, "1", size, oversized).await;
     assert_eq!(
         request(&bridge, &reserve).await["error"]["code"],
         "ownership.denied"
@@ -135,62 +186,64 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
     let mut other = reserve.clone();
     other["maxBytes"] = json!(127);
     assert_eq!(request(&session, &other).await["ok"], false);
-    assert_eq!(radio.count(ubm_mobile::RequestKind::OrderedOpen), 0);
+    assert_eq!(radio.count(RequestKind::OrderedOpen), 0);
     success(&session, &action("open")).await;
     success(&session, &action("open")).await;
-    assert_eq!(radio.count(ubm_mobile::RequestKind::OrderedOpen), 1);
+    assert_eq!(radio.count(RequestKind::OrderedOpen), 1);
     assert_eq!(request(&bridge, &action("prepare")).await["ok"], false);
     test_common::ok(&test_common::call(&bridge, "session.dispose", "{}").await);
+    let replacement = host.open_session("bridge").unwrap();
+    assert_eq!(request(&replacement, &action("stop")).await["ok"], false);
+    invoke(&replacement, "session.dispose", json!({})).await;
+    assert_eq!(radio.count(RequestKind::OrderedOpen), 1);
     let refused = test_common::ok(&test_common::call(&session, "session.dispose", "{}").await);
     assert_eq!(refused["state"], "release-failed", "{refused}");
-    queued.lock().unwrap().extend([
-        OrderedRecord::Value {
-            member,
-            ordinal: 12,
-            receipt: Some(ubm_core::central::NotificationReceipt {
-                received_at_utc_ms: 12345.25,
-                received_at_monotonic_ms: 77.5,
-                clock_id: "radio".into(),
-            }),
-            value: if paged {
-                vec![0xa5; 800_000]
-            } else {
-                vec![0, 255, 62]
+    queued
+        .lock()
+        .unwrap()
+        .entry(group(&registered))
+        .or_default()
+        .extend([
+            OrderedRecord::Value {
+                member,
+                ordinal: 12,
+                receipt: Some(ubm_core::central::NotificationReceipt {
+                    received_at_utc_ms: 12345.25,
+                    received_at_monotonic_ms: 77.5,
+                    clock_id: "radio".into(),
+                }),
+                value: if paged {
+                    vec![0xa5; 800_000]
+                } else {
+                    vec![0, 255, 62]
+                },
+                delivery: ubm_desktop::ObservedDelivery::Notification,
+                provenance: ubm_mobile::OrderedProvenance::Notification,
             },
-            delivery: ubm_desktop::ObservedDelivery::Notification,
-            provenance: ubm_mobile::OrderedProvenance::Notification,
-        },
-        if oversized {
-            OrderedRecord::SourceFailed {
-                uncertain_tail: true,
-                failure: ubm_mobile::PlatformFailure::new(
-                    ubm_mobile::FailureKind::PermissionDenied,
-                    "x".repeat(256),
-                ),
-                native_domain: None,
-                native_code: None,
-                failure_member: Some(member),
-                rejected: None,
-            }
-        } else {
-            OrderedRecord::Terminal {
-                reason: OrderedEnd::ConnectionLost,
-                uncertain_tail: true,
-                native_domain: None,
-                native_code: None,
-                failure_member: None,
-                rejected: None,
-            }
-        },
-    ]);
-    host.ingest(ubm_mobile::RadioIngress::OrderedWake {
-        generation: SourceGeneration::Counter(7),
-        group_id: registered["collectionId"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-    });
+            if oversized {
+                OrderedRecord::SourceFailed {
+                    uncertain_tail: true,
+                    failure: ubm_mobile::PlatformFailure::new(
+                        ubm_mobile::FailureKind::PermissionDenied,
+                        "x".repeat(256),
+                    ),
+                    native_domain: None,
+                    native_code: None,
+                    failure_member: Some(member),
+                    rejected: None,
+                }
+            } else {
+                OrderedRecord::Terminal {
+                    reason: OrderedEnd::ConnectionLost,
+                    uncertain_tail: true,
+                    native_domain: None,
+                    native_code: None,
+                    failure_member: None,
+                    rejected: None,
+                }
+            },
+        ]);
+    wake(&host, group(&registered));
     let first = loop {
         let value = success(&session, &action("prepare")).await;
         if !value.is_null() {
@@ -247,7 +300,7 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
     );
     assert_eq!(test_common::ok(&received.await.unwrap()), initial);
     assert_eq!(success(&session, &action("status")).await["durable"], "0");
-    let ack = |batch: &Value| json!({"version":1,"action":"ack","key":"1","batchId":batch["batchId"],"progress":"durable"});
+    let ack = |batch: &Value| acknowledge("1", batch, "durable");
     success(&session, &ack(&first)).await;
     success(&session, &ack(&first)).await;
     assert_eq!(request(&session, &action("prepare")).await["ok"], false);
@@ -320,4 +373,123 @@ async fn roundtrip(platform: MobilePlatform, oversized: bool) {
     success(&session, &next("forget")).await;
     let closed = test_common::ok(&test_common::call(&session, "session.dispose", "{}").await);
     assert_eq!(closed["state"], "released", "{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_one_native_peer_while_the_other_keeps_recording() {
+    for platform in [MobilePlatform::Android, MobilePlatform::Apple] {
+        tokio::time::timeout(std::time::Duration::from_secs(8), reconnect(platform))
+            .await
+            .unwrap();
+    }
+}
+
+async fn reconnect(platform: MobilePlatform) {
+    const A: &str = "A0:9E:1A:00:00:11";
+    const B: &str = "A0:9E:1A:00:00:22";
+    let queued = Queues::default();
+    let radio = scripted(queued.clone());
+    let (host, session) = begin(platform, &radio, &[A, B]).await;
+    let action = |key: &str, name: &str| json!({"version":1,"action":name,"key":key});
+    let start = async |peer: &str, key: &str| {
+        let reserve = reservation(&session, peer, key, 128, false).await;
+        let id = group(&success(&session, &reserve).await);
+        success(&session, &action(key, "open")).await;
+        let response = invoke(
+            &session,
+            "gatt.write",
+            json!({
+                "operationId":format!("setup-{key}"), "peerId":peer,
+                "selector":test_common::selector(), "valueB64":"AQ==", "mode":"with-response"
+            }),
+        )
+        .await;
+        assert_eq!(response["commitState"], "confirmed");
+        (id, reserve["declaration"].clone())
+    };
+    let send = |id: u64, ordinal: u64, byte: u8, end: Option<OrderedEnd>| {
+        let mut records = vec![OrderedRecord::Value {
+            member: MEMBER,
+            ordinal,
+            receipt: None,
+            value: vec![byte],
+            delivery: ubm_desktop::ObservedDelivery::Notification,
+            provenance: ubm_mobile::OrderedProvenance::Notification,
+        }];
+        if let Some(reason) = end {
+            records.push(OrderedRecord::Terminal {
+                reason,
+                uncertain_tail: reason == OrderedEnd::ConnectionLost,
+                native_domain: None,
+                native_code: None,
+                failure_member: None,
+                rejected: None,
+            });
+        }
+        assert!(queued.lock().unwrap().insert(id, records).is_none());
+        wake(&host, id);
+    };
+    let check = async |key: &str, encoded: &str, terminal: Option<&str>| {
+        let mut records = Vec::new();
+        while records.len() < 1 + usize::from(terminal.is_some()) {
+            let batch = success(&session, &action(key, "prepare")).await;
+            if !batch.is_null() {
+                records.extend_from_slice(batch["deliveries"].as_array().unwrap());
+                success(&session, &acknowledge(key, &batch, "delivered")).await;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(records[0]["record"]["bytesB64"], encoded);
+        assert_eq!(records.len(), 1 + usize::from(terminal.is_some()));
+        if let Some(reason) = terminal {
+            assert_eq!(records[1]["record"]["reason"]["kind"], reason);
+            while success(&session, &action(key, "stop")).await != "released" {
+                tokio::task::yield_now().await;
+            }
+            success(&session, &action(key, "forget")).await;
+        }
+    };
+
+    let (old, before) = start(A, "1").await;
+    let (continuous, _) = start(B, "2").await;
+    send(old, 1, 10, Some(OrderedEnd::ConnectionLost));
+    host.ingest(RadioIngress::ConnectionScoped {
+        peer_id: A.into(),
+        expected_generation: before["connectionGeneration"].as_str().unwrap().into(),
+        connected: false,
+        status: Some(8),
+    });
+    test_common::drain_until(&session, |records| {
+        test_common::of_type(records, "link").iter().any(|event| {
+            event["connectionGeneration"] == before["connectionGeneration"]
+                && event["reason"] == "peer"
+        })
+    })
+    .await;
+    send(continuous, 1, 20, None);
+    check("1", "Cg==", Some("connection-lost")).await;
+    invoke(
+        &session,
+        "connection.disconnect",
+        json!({"peerId":A,"lease":format!("lease-{A}"),"operationId":"release"}),
+    )
+    .await;
+    check("2", "FA==", None).await;
+    let (new, after) = start(A, "3").await;
+    assert_ne!(old, new);
+    assert_ne!(
+        before["connectionGeneration"],
+        after["connectionGeneration"]
+    );
+    assert_ne!(before["databaseGeneration"], after["databaseGeneration"]);
+    send(new, 1, 11, Some(OrderedEnd::Closed));
+    send(continuous, 2, 21, Some(OrderedEnd::Closed));
+    check("3", "Cw==", Some("closed")).await;
+    check("2", "FQ==", Some("closed")).await;
+    assert_eq!(radio.count(RequestKind::OrderedOpen), 3);
+    assert_eq!(radio.count(RequestKind::Write), 3);
+    assert_eq!(
+        invoke(&session, "session.dispose", json!({})).await["state"],
+        "released"
+    );
 }

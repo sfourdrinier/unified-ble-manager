@@ -12627,22 +12627,15 @@ async fn revoked_marker_transaction_is_accounted_before_orphan_ack() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_consumer_survives_renderer_release_until_explicit_drain() {
-    use crate::native_consumer::{
-        BatchLimits, OrderedCleanupOutcome, OrderedRecordingDeclaration, OrderedRecordingMember,
-        Poll, Progress, Record,
-    };
-    let harness = Harness::new().await;
-    let peer = "host-owned";
-    assert!(harness
-        .dispatcher
-        .native_consumer_supported()
-        .await
-        .unwrap());
-    harness.connect(peer).await;
-    let native = harness.dispatcher.native_connection(peer).await.unwrap();
-    native.connect(OpControl::unbounded()).await.unwrap();
+use crate::native_consumer::{
+    BatchLimits, NativeConnection, NativeSubscription, OrderedCleanupOutcome,
+    OrderedRecordingDeclaration, OrderedRecordingMember, Poll, Progress, Record,
+};
+
+async fn native_measurement(
+    native: &NativeConnection,
+    peer: &str,
+) -> (OrderedRecordingDeclaration, BatchLimits) {
     let database = native.discover(OpControl::unbounded()).await.unwrap();
     let declaration = OrderedRecordingDeclaration {
         peer_id: peer.into(),
@@ -12672,6 +12665,40 @@ async fn native_consumer_survives_renderer_release_until_explicit_drain() {
         max_bytes: 128,
         max_age: Duration::from_millis(10),
     };
+    (declaration, limits)
+}
+
+async fn drain_native(consumer: &Arc<dyn NativeSubscription>) {
+    tokio::time::timeout(WAIT, async {
+        while consumer.stop(OpControl::unbounded()).await.unwrap()
+            != OrderedCleanupOutcome::Released
+        {
+            if let Some(batch) = consumer.prepare().await.unwrap() {
+                consumer
+                    .acknowledge(batch.id, Progress::Durable)
+                    .await
+                    .unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_consumer_survives_renderer_release_until_explicit_drain() {
+    let harness = Harness::new().await;
+    let peer = "host-owned";
+    assert!(harness
+        .dispatcher
+        .native_consumer_supported()
+        .await
+        .unwrap());
+    harness.connect(peer).await;
+    let native = harness.dispatcher.native_connection(peer).await.unwrap();
+    native.connect(OpControl::unbounded()).await.unwrap();
+    let (declaration, limits) = native_measurement(&native, peer).await;
     let mut other_peer = declaration.clone();
     other_peer.peer_id = "another-peer".into();
     assert!(native.reserve(other_peer, limits).await.is_err());
@@ -12716,21 +12743,7 @@ async fn native_consumer_survives_renderer_release_until_explicit_drain() {
         .acknowledge(batch.id, Progress::Durable)
         .await
         .unwrap();
-    tokio::time::timeout(WAIT, async {
-        while consumer.stop(OpControl::unbounded()).await.unwrap()
-            != OrderedCleanupOutcome::Released
-        {
-            if let Some(batch) = consumer.prepare().await.unwrap() {
-                consumer
-                    .acknowledge(batch.id, Progress::Durable)
-                    .await
-                    .unwrap();
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    drain_native(&consumer).await;
     harness
         .radio()
         .fail_next(FaultOp::Disconnect, "physical release refused");
@@ -12747,4 +12760,101 @@ async fn native_consumer_survives_renderer_release_until_explicit_drain() {
         .unwrap()
         .is_released());
     assert!(harness.dispatcher.native_connection(peer).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_consumer_recovers_one_peer_while_the_renderer_is_gone() {
+    use crate::native_consumer::CoreSelector;
+    use ubm_core::ordered_notifications::EndReason;
+
+    async fn start(
+        harness: &Harness,
+        peer: &str,
+    ) -> (
+        Arc<NativeConnection>,
+        Arc<dyn NativeSubscription>,
+        OrderedRecordingDeclaration,
+    ) {
+        let owner = harness.dispatcher.native_connection(peer).await.unwrap();
+        owner.connect(OpControl::unbounded()).await.unwrap();
+        let (declaration, limits) = native_measurement(&owner, peer).await;
+        let stream = owner.reserve(declaration.clone(), limits).await.unwrap();
+        stream.open(OpControl::unbounded()).await.unwrap();
+        let selector = CoreSelector {
+            service_uuid: HRM_SERVICE.into(),
+            service_occurrence: Some(0),
+            characteristic_uuid: Some(CONTROL_POINT.into()),
+            characteristic_occurrence: Some(0),
+            descriptor_uuid: None,
+            descriptor_occurrence: None,
+        };
+        owner
+            .write(&selector, vec![1], "with-response", OpControl::unbounded())
+            .await
+            .unwrap();
+        (owner, stream, declaration)
+    }
+
+    async fn next(stream: &Arc<dyn NativeSubscription>) -> Poll {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let Some(batch) = stream.prepare().await.unwrap() {
+                    assert_eq!(batch.deliveries.len(), 1);
+                    stream
+                        .acknowledge(batch.id, Progress::Delivered)
+                        .await
+                        .unwrap();
+                    return batch.deliveries[0].poll.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("native delivery")
+    }
+
+    let harness = Harness::new().await;
+    harness.advertise("a").await;
+    harness.advertise("b").await;
+    assert!(super::is_released(
+        &harness.dispatcher.release(&harness.key()).await
+    ));
+    let (a, old, before) = start(&harness, "a").await;
+    let (b, uninterrupted, _) = start(&harness, "b").await;
+    harness.notify("a", NOTIFY_ONLY, vec![10]);
+    harness
+        .radio()
+        .push_event(RadioEvent::Disconnected("a".into()))
+        .unwrap();
+    assert!(matches!(next(&old).await, Poll::Record(Record::Value {value, ..}) if value == [10]));
+    assert!(matches!(next(&old).await, Poll::Terminal(t) if t.reason == EndReason::ConnectionLost));
+    harness.notify("b", NOTIFY_ONLY, vec![20]);
+    drain_native(&old).await;
+    a.close(OpControl::unbounded()).await.unwrap();
+    assert!(
+        matches!(next(&uninterrupted).await, Poll::Record(Record::Value {value, ..}) if value == [20])
+    );
+
+    let (replacement, fresh, after) = start(&harness, "a").await;
+    assert_ne!(before.connection_generation, after.connection_generation);
+    assert_ne!(before.database_generation, after.database_generation);
+    harness.notify("a", NOTIFY_ONLY, vec![11]);
+    harness.notify("b", NOTIFY_ONLY, vec![21]);
+    assert!(matches!(next(&fresh).await, Poll::Record(Record::Value {value, ..}) if value == [11]));
+    assert!(
+        matches!(next(&uninterrupted).await, Poll::Record(Record::Value {value, ..}) if value == [21])
+    );
+    assert_eq!(count(&harness.radio().calls(), "write_characteristic"), 3);
+    assert_eq!(harness.radio().enable_epochs().len(), 3);
+    drain_native(&fresh).await;
+    replacement.close(OpControl::unbounded()).await.unwrap();
+    drain_native(&uninterrupted).await;
+    b.close(OpControl::unbounded()).await.unwrap();
+    assert!(harness
+        .dispatcher
+        .authority_shutdown()
+        .await
+        .core
+        .unwrap()
+        .is_released());
 }
