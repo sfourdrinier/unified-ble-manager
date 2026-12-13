@@ -276,6 +276,19 @@ Qualify the exact candidate through the required local and cross-platform gates,
 independent review and sealed-package checks before tagging current `main`.
 Publication uses the existing trusted publisher; never publish from a laptop.
 
+## Releasing 5.3.0
+
+Upgrade JavaScript, the Tauri plugin and mobile native artifacts together.
+The optional native consumer uses the existing ordered notification source.
+Rebuild native apps and check support on the running host before reserving a
+consumer. A host must drain and acknowledge retained evidence before release.
+See [ownership and loss accounting](docs/UNIFIED_SEMANTICS.md#trusted-native-notification-consumers).
+
+Native ordered recordings now write revision 3. Verify recovery of earlier
+rows with missing receipt times as well as new records with paired clocks.
+The existing journal remains available for durable capture. Synthetic radio
+tests do not establish background execution on a physical device.
+
 ## Releasing 5.2.6
 
 This patch releases adapter-reset connection claims using the normal cleanup
@@ -1322,7 +1335,7 @@ a green publish job and a package a consumer can actually install are not the
 same claim.
 
 ```sh
-version=5.2.6
+version=5.3.0
 
 npm view "unified-ble-manager@$version" version
 npm view unified-ble-manager dist-tags --json
@@ -1343,8 +1356,8 @@ Then verify:
 - its attached tarball/SBOM/license artifacts correspond to the release
   workflow output;
 - a clean consumer, in a directory outside this repository, can install
-  `unified-ble-manager@5.2.6` explicitly and import the documented host
-  entrypoints. A separate bare install must select npm `latest` (`5.2.6` after
+  `unified-ble-manager@5.3.0` explicitly and import the documented host
+  entrypoints. A separate bare install must select npm `latest` (`5.3.0` after
   stable publication). For RC verification, pin the actual numbered candidate
   instead and verify `next` separately. This
   catches a packaging gap the repository's

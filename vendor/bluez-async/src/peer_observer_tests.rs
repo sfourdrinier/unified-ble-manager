@@ -24,17 +24,17 @@ fn registration_dispatch_disconnect_and_stale_lease_are_serialized() {
         id: peer.clone(),
         event: DeviceEvent::Connected { connected: false },
     };
-    assert!(!registry.dispatch(&peer, first, vec![disconnected.clone()]));
+    assert!(!registry.dispatch(&peer, first, vec![disconnected.clone()], None));
     assert_eq!(
         *observed.lock().unwrap(),
         vec![
-            PeerObserverEvent::Event(disconnected),
+            PeerObserverEvent::Event(disconnected, None),
             PeerObserverEvent::Closed(PeerObserverClose::Disconnected)
         ]
     );
     let second = registry.insert(peer.clone(), Box::new(|_| {})).unwrap();
     registry.remove(&peer, first);
-    assert!(registry.dispatch(&peer, second, vec![]));
+    assert!(registry.dispatch(&peer, second, vec![], None));
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn callback_can_unregister_self_and_another_peer() {
             first_peer.clone(),
             Box::new(move |event| {
                 first_sink.lock().unwrap().push((1, event.clone()));
-                if matches!(event, PeerObserverEvent::Event(_)) {
+                if matches!(event, PeerObserverEvent::Event(_, _)) {
                     registry_callback.remove(&second_peer, second);
                     registry_callback.remove(&peer_callback, own_id.lock().unwrap().unwrap());
                 }
@@ -98,11 +98,11 @@ fn callback_can_unregister_self_and_another_peer() {
         id: first_peer.clone(),
         event: DeviceEvent::Connected { connected: true },
     };
-    registry.dispatch(&first_peer, first, vec![event.clone()]);
+    registry.dispatch(&first_peer, first, vec![event.clone()], None);
     assert_eq!(
         *observed.lock().unwrap(),
         vec![
-            (1, PeerObserverEvent::Event(event)),
+            (1, PeerObserverEvent::Event(event, None)),
             (
                 2,
                 PeerObserverEvent::Closed(PeerObserverClose::Unregistered)
@@ -114,6 +114,54 @@ fn callback_can_unregister_self_and_another_peer() {
         ]
     );
 }
+#[test]
+fn reentrant_dispatch_carries_the_original_signal_clocks_through_the_queue() {
+    let registry = Arc::new(PeerObservers::default());
+    registry.owner_changed(Some(":1.42".into()));
+    let peer = DeviceId::new("/org/bluez/hci0/dev_01");
+    let characteristic =
+        crate::CharacteristicId::new("/org/bluez/hci0/dev_01/service0001/char0002");
+    let value = BluetoothEvent::Characteristic {
+        id: characteristic,
+        event: crate::CharacteristicEvent::Value { value: vec![1] },
+    };
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = observed.clone();
+    let dispatch = Arc::downgrade(&registry);
+    let sample = (std::time::UNIX_EPOCH, std::time::Instant::now());
+    registry
+        .insert(
+            peer.clone(),
+            Box::new(move |event| {
+                if matches!(
+                    event,
+                    PeerObserverEvent::Event(BluetoothEvent::Device { .. }, _)
+                ) {
+                    dispatch.upgrade().unwrap().dispatch_message(
+                        ":1.42",
+                        Some(sample),
+                        vec![value.clone()],
+                    );
+                    assert!(sink.lock().unwrap().is_empty());
+                } else {
+                    sink.lock().unwrap().push(event);
+                }
+            }),
+        )
+        .unwrap();
+    registry.dispatch_message(
+        ":1.42",
+        None,
+        vec![BluetoothEvent::Device {
+            id: peer,
+            event: DeviceEvent::Rssi { rssi: -40 },
+        }],
+    );
+    assert!(
+        matches!(&observed.lock().unwrap()[..], [PeerObserverEvent::Event(BluetoothEvent::Characteristic { .. }, Some(actual))] if *actual == sample)
+    );
+}
+
 #[test]
 fn queue_limits_reserve_overflow_terminal() {
     for limits in [
@@ -142,12 +190,12 @@ fn queue_limits_reserve_overflow_terminal() {
             id: peer.clone(),
             event: DeviceEvent::Connected { connected: true },
         };
-        assert!(!registry.dispatch(&peer, id, vec![event]));
+        assert!(!registry.dispatch(&peer, id, vec![event], None));
         assert_eq!(
             *events.lock().unwrap(),
             vec![PeerObserverEvent::Closed(PeerObserverClose::Overflow)]
         );
-        assert!(!registry.dispatch(&peer, id, vec![]));
+        assert!(!registry.dispatch(&peer, id, vec![], None));
     }
 }
 #[test]
@@ -180,6 +228,7 @@ fn one_message_cannot_cross_a_disconnect_and_re_registration() {
         .unwrap();
     registry.dispatch_message(
         ":1.42",
+        None,
         vec![
             BluetoothEvent::Device {
                 id: peer.clone(),
@@ -194,6 +243,7 @@ fn one_message_cannot_cross_a_disconnect_and_re_registration() {
     assert!(new_events.lock().unwrap().is_empty());
     registry.dispatch_message(
         ":1.42",
+        None,
         vec![BluetoothEvent::Device {
             id: peer,
             event: DeviceEvent::Rssi { rssi: -40 },
@@ -222,9 +272,9 @@ fn owner_lookup_race_and_sender_identity_are_fenced() {
         id: peer.clone(),
         event: DeviceEvent::Rssi { rssi: -40 },
     };
-    registry.dispatch_message(":1.1", vec![event.clone()]);
+    registry.dispatch_message(":1.1", None, vec![event.clone()]);
     assert!(output.lock().unwrap().is_empty());
-    registry.dispatch_message(":1.2", vec![event]);
+    registry.dispatch_message(":1.2", None, vec![event]);
     registry.owner_changed(Some(":1.3".into()));
     assert!(matches!(
         output.lock().unwrap().last(),

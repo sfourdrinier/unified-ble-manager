@@ -2937,6 +2937,11 @@ impl RadioBoundary for ForeignRadio {
             _ => Err(Self::unexpected(RequestKind::Discover)),
         }
     }
+    fn native_consumer_supported(&self) -> bool {
+        self.ordered_admission_negotiation
+            .is_some_and(|n| Some(n.owner) == self.ordered_admission_owner)
+    }
+
     async fn prepare_ordered_source(
         &self,
         request: ubm_desktop::boundary::OrderedSourceRequest,
@@ -5521,6 +5526,7 @@ mod tests {
                 RadioCompletion::OrderedRecords {
                     batch_id: Some(1),
                     records: vec![crate::OrderedRecord::Value {
+                        receipt: None,
                         member: members[0],
                         ordinal: u64::MAX,
                         value: vec![7],

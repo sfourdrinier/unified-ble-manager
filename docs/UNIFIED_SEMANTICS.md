@@ -1632,6 +1632,26 @@ uncertainty and source evidence rather than implying complete history.
 Marker records carry a canonical decimal marker ID and ingress ordinal in the
 same FIFO; this record type alone does not advertise a marker-write operation.
 
+When a native callback supplies `receipt`, ordinary and ordered consumers of
+that callback receive the same `receivedAtUtcMs`, `receivedAtMonotonicMs` and
+`clockId` with `origin: "native"`. The clock measures host ingress. It says
+nothing about the peripheral's sampling instant, link delay or disk durability.
+Compare monotonic readings only within a single clock ID. Wall time can move
+backwards. Use the source generation, membership and ordinal for ordering.
+Retries retain the original evidence, including absence. A drain, relay or
+replay must never supply a new reading for a missing callback time.
+Sources without callback timing omit the receipt. The separate Linux
+`AcquireNotify` byte stream does not supply callback receipts.
+
+Native ordered recording metadata revision 3 adds that optional receipt to
+value records. Failure observations follow revision 2. All records from a
+new native producer carry the same row revision, including controls. Readers
+accept historical revision 1 and 2 rows unchanged. Those rows have no clock
+receipt. Upgrade the package and native artifacts together before creating
+new recordings. Earlier readers reject the new row format. The journal
+schema, start/stop receipts, ordered group negotiation and Web recording
+format are independent of this row revision.
+
 Where offered, `increaseByteCapacity` increases the existing collection's
 byte budget without acknowledging evidence. The desktop direct native route
 negotiates capacity wire version 1 and binds the request to the retained
@@ -1663,3 +1683,39 @@ evidence in its cleanup receipt. Returning an iterator uses the same discard
 path. A pending cleanup retains ownership for retry and reports an uncertain
 tail rather than claiming that unread data was discarded. Discard counts are
 cumulative receipts across retries and must not be added together.
+
+## Trusted native notification consumers
+
+Native hosts can opt into the ordered source directly, with one retained
+subscriber per handle. This path requires an explicitly supported adapter
+and a live caller lease. Reserve against the discovered connection and
+database generations before enabling notifications. A compatible second
+lease on a settled link shares the physical connection. A second dial
+cannot replace the first lease's discovery snapshot. A link loss or
+service change requires fresh discovery and a fresh subscription.
+
+Each subscriber owns a bounded queue, a separately retained prepared batch
+and a terminal slot. The radio callback never waits for application storage.
+Count, raw byte and age limits end a batch. A record is indivisible. A gap
+ends the preceding batch, so loss cannot move past an accepted delivery.
+A value larger than the subscriber byte limit or refused by a full transfer
+queue counts as a dropped value and contributes its exact payload length.
+Dropped controls increase a separate count and mark the tail uncertain.
+Never infer a number of missing measurements from a control count. Preserve
+source loss records separately from subscriber overflow.
+
+Prepare returns the same immutable prefix until acknowledgement. Cancellation
+of a wait does not consume it. Accepted counts admissions, including controls
+and the terminal. Delivered counts acknowledged records. Durable advances
+only when the host explicitly confirms its storage barrier through that
+batch. An in-memory queue alone offers no crash durability. Retain the
+existing journal when durable intake before application processing is needed.
+
+Stop fences new work. Keep draining and acknowledging retained evidence
+until cleanup confirms release. A lost reply, an open error or a pending
+physical cleanup leaves the caller responsible for the same handle. Releasing
+one handle MUST NOT revoke another subscriber's lease. A terminal ends the
+source but does not release the host's resources.
+
+See [mobile ownership](BACKGROUND.md#application-owned-native-sessions)
+and [desktop ownership](TAURI.md#native-notification-consumers).

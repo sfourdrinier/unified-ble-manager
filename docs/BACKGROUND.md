@@ -1274,3 +1274,32 @@ attempt and investigate the exact peer's OS event path.
 - [`EXPO_PLUGIN.md`](EXPO_PLUGIN.md)
 - [`GAPS.4.0.md`](GAPS.4.0.md)
 - [Historical 4.0 architecture record](UNIFIED_BLE_4.0_IMPLEMENTATION_PLAN.md)
+
+## Application-owned native sessions
+
+Retain the session in the application or service for the duration of capture.
+A React context can release its own sessions without taking this one down.
+This scope survives screen and bridge replacement within the process.
+Process death, OS scheduling and device disconnection still apply. Use the
+platform permissions, service and restoration arrangements described above.
+
+- Android applications call
+  `RustCoreProcessHost.shared(context).openNativeSession(owner, expectedWireRevision, executor, onWake, completion)`.
+  Keep the executor available. A per-owner queue serializes delivery even on a
+  pool and rejects overload once 128 requests are outstanding. Android
+  schedules an initial coalesced wake after delivering the handle. Drain
+  even if it is empty so events queued during admission are observed.
+- Apple applications call
+  `UnifiedBleRustCoreSessions.shared.openNativeSession(owner:expectedWireRevision:onWake:completion:)`.
+  Asynchronous replies and wakes use a private serial queue.
+- On either platform keep callbacks short. Schedule further work without
+  waiting synchronously on the next reply. Use `invoke` for normal operations
+  and `drain` for session events. Use the separate
+  [nativeConsumer entry point](MOBILE_RUST_WIRE.md#native-consumer-control-v1)
+  for retained batches. A UI should observe application state without claiming
+  the continuation or owning the recording.
+- Keep one reconnect policy per peer. Discover the new graph before enabling
+  notifications or issuing setup writes. Check the outcome of an uncertain
+  write before retrying it. Close via the handle's `close` method after
+  outstanding replies and consumer cleanup settle. Keep the handle and retry
+  a refused close. Direct disposal through `invoke` is rejected.

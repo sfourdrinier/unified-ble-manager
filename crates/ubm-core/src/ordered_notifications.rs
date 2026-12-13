@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::central::NotificationProvenance;
+use crate::central::{NotificationProvenance, NotificationReceipt};
 use crate::contracts::{MAX_STREAM_BYTE_CAPACITY, MAX_STREAM_ITEM_CAPACITY};
 
 /// Tagged native source identity; UUID-like identities are retained verbatim.
@@ -74,6 +74,7 @@ pub enum Record {
         value: Vec<u8>,
         delivery: ObservedDelivery,
         provenance: NotificationProvenance,
+        receipt: Option<NotificationReceipt>,
     },
     /// A source-admitted command boundary, not proof of radio causality.
     Marker { marker_id: u64, ordinal: u64 },
@@ -405,6 +406,7 @@ pub enum RetainedRecord {
         value: Vec<u8>,
         delivery: ObservedDelivery,
         provenance: NotificationProvenance,
+        receipt: Option<NotificationReceipt>,
     },
     Loss {
         scope: LossScope,
@@ -548,8 +550,14 @@ impl OrderedCollection {
             self.require_source(source, group_id)?;
             match &record {
                 RetainedRecord::Value {
-                    membership, value, ..
+                    membership,
+                    value,
+                    receipt,
+                    ..
                 } => {
+                    if receipt.as_ref().is_some_and(|r| !r.is_valid()) {
+                        return Err(Error::InvalidConfiguration);
+                    }
                     if !self
                         .members
                         .iter()
@@ -631,6 +639,7 @@ impl OrderedCollection {
                 value,
                 delivery,
                 provenance,
+                receipt,
             } => {
                 let member = self
                     .members
@@ -649,6 +658,7 @@ impl OrderedCollection {
                     value,
                     delivery,
                     provenance,
+                    receipt,
                 }
             }
             RetainedRecord::Loss {
@@ -905,8 +915,12 @@ impl OrderedCollection {
         value: &[u8],
         delivery: ObservedDelivery,
         provenance: NotificationProvenance,
+        receipt: Option<NotificationReceipt>,
     ) -> Result<(), Error> {
         self.require_source(source_generation, group_id)?;
+        if receipt.as_ref().is_some_and(|r| !r.is_valid()) {
+            return Err(Error::InvalidConfiguration);
+        }
         if !self.retained_occurrences.is_empty() {
             return Err(Error::PendingCapacity);
         }
@@ -950,6 +964,7 @@ impl OrderedCollection {
             value: value.to_vec(),
             delivery,
             provenance,
+            receipt,
         });
         Ok(())
     }
@@ -1405,7 +1420,7 @@ impl OrderedCollection {
 
 // Fixed record storage is bounded by the item/control count. The byte budget
 // covers value bytes and the variable allocations owned by failure evidence.
-fn observation_size(record: &Record) -> usize {
+pub fn observation_size(record: &Record) -> usize {
     let Record::FailureObservation {
         failure: Some(failure),
         ..

@@ -152,24 +152,48 @@ fn rejected_loss(value: RejectedLoss) -> Value {
     loss(value.scope, value.unit, value.count, value.bytes)
 }
 
+/// Shared by live notifications and durable recording after ingress validation.
+pub fn notification_receipt(receipt: &ubm_core::central::NotificationReceipt) -> Value {
+    json!({"receivedAtUtcMs":receipt.received_at_utc_ms,
+        "receivedAtMonotonicMs":receipt.received_at_monotonic_ms,
+        "clockId":receipt.clock_id, "origin":"native"})
+}
+
+/// Split the value metadata from its borrowed payload so mobile can use
+/// its private B64 wire without building a JSON number for every byte.
+pub fn value_parts(record: &Record) -> Option<(Value, &[u8])> {
+    let Record::Value {
+        ordinal,
+        member,
+        membership: source_membership,
+        receipt,
+        value,
+        delivery,
+        provenance,
+    } = record
+    else {
+        return None;
+    };
+    let delivery = match delivery {
+        ubm_core::ordered_notifications::ObservedDelivery::Notification => "notification",
+        ubm_core::ordered_notifications::ObservedDelivery::Indication => "indication",
+        ubm_core::ordered_notifications::ObservedDelivery::Unknown => "unknown",
+    };
+    let mut record = json!({"kind":"value", "ordinal":ordinal.to_string(), "memberId":member.to_string(), "sourceMembership":membership(*source_membership), "delivery":delivery, "provenance":provenance.as_str()});
+    if let Some(receipt) = receipt {
+        record["receipt"] = notification_receipt(receipt);
+    }
+    Some((record, value))
+}
+
 pub fn encode(poll: Poll) -> Value {
     match poll {
         Poll::Empty => json!({"kind":"empty"}),
         Poll::Closed => json!({"kind":"closed"}),
-        Poll::Record(Record::Value {
-            ordinal,
-            member,
-            membership: source_membership,
-            value,
-            delivery,
-            provenance,
-        }) => {
-            let delivery = match delivery {
-                ubm_core::ordered_notifications::ObservedDelivery::Notification => "notification",
-                ubm_core::ordered_notifications::ObservedDelivery::Indication => "indication",
-                ubm_core::ordered_notifications::ObservedDelivery::Unknown => "unknown",
-            };
-            json!({"kind":"value", "ordinal":ordinal.to_string(), "memberId":member.to_string(), "sourceMembership":membership(source_membership), "bytes":value, "delivery":delivery, "provenance":provenance.as_str()})
+        Poll::Record(record @ Record::Value { .. }) => {
+            let (mut fields, bytes) = value_parts(&record).expect("matched value");
+            fields["bytes"] = json!(bytes);
+            fields
         }
         Poll::Record(Record::Loss {
             scope: s,
@@ -623,6 +647,7 @@ mod tests {
     #[test]
     fn full_width_ordinal_and_unattributed_loss_remain_exact() {
         let value = encode(Poll::Record(Record::Value {
+            receipt: None,
             ordinal: u64::MAX,
             member: 4,
             membership: Membership {
@@ -634,6 +659,7 @@ mod tests {
             provenance: ubm_core::central::NotificationProvenance::Unknown,
         }));
         assert_eq!(value["ordinal"], "18446744073709551615");
+        assert!(value.get("receipt").is_none());
         assert_eq!(value["bytes"], json!([0, 255]));
         let loss = encode(Poll::Record(Record::Loss {
             scope: LossScope::Unknown,

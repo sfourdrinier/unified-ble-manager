@@ -1035,7 +1035,7 @@ impl NotificationActivationOwner {
         let callbacks = Arc::new(super::callback_retirement::CallbackRetirement::new());
         let callback_callbacks = callbacks.clone();
         let callback_shared = Arc::downgrade(&self.shared);
-        let handler: NotifyEventHandler = Arc::new(move |value| {
+        let handler: NotifyEventHandler = Arc::new(move |value, receipt| {
             let Some(shared) = callback_shared.upgrade() else {
                 return;
             };
@@ -1049,6 +1049,7 @@ impl NotificationActivationOwner {
                 service_uuid: characteristic.service_uuid,
                 service_instance: characteristic.service_instance,
                 value,
+                receipt: source_failure.is_none().then_some(receipt),
                 source_failure,
                 lost_before: 0,
             };
@@ -3421,7 +3422,7 @@ impl Peripheral {
         let instance = characteristic.instance;
         let service_uuid = characteristic.service_uuid;
         let service_instance = characteristic.service_instance;
-        let handler: NotifyEventHandler = std::sync::Arc::new(move |value| {
+        let handler: NotifyEventHandler = std::sync::Arc::new(move |value, receipt| {
             let (value, source_failure) = match value {
                 Ok(bytes) => (bytes, None),
                 Err(error) => (Vec::new(), Some(error)),
@@ -3432,6 +3433,7 @@ impl Peripheral {
                 service_uuid,
                 service_instance,
                 value,
+                receipt: source_failure.is_none().then_some(receipt),
                 source_failure,
                 lost_before: 0,
             };
@@ -5024,6 +5026,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![7],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         assert!(peer.shared.admit_managed_source_callback(
@@ -5101,6 +5104,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![7],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         assert!(peer.shared.admit_managed_source_callback(
@@ -5168,6 +5172,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![7],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         assert!(peer.shared.admit_managed_source_callback(
@@ -5264,6 +5269,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![7],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         assert!(peer.shared.admit_managed_source_callback(
@@ -5419,6 +5425,7 @@ mod source_connection_tests {
                         service_instance: 1,
                         value: vec![7],
                         source_failure: None,
+                        receipt: None,
                         lost_before: 0,
                     }),
                 )
@@ -5469,6 +5476,7 @@ mod source_connection_tests {
                     service_instance: 1,
                     value: vec![7],
                     source_failure: None,
+                    receipt: None,
                     lost_before: 0,
                 },
             );
@@ -5586,6 +5594,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![7],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         let prefix = faults
@@ -5709,6 +5718,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![7],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         let prefix = shared
@@ -5876,6 +5886,7 @@ mod source_connection_tests {
                         service_instance: 1,
                         value: vec![7],
                         source_failure: None,
+                        receipt: None,
                         lost_before: 0,
                     }),
                 )
@@ -5907,6 +5918,7 @@ mod source_connection_tests {
             service_instance: 0,
             value: Vec::new(),
             source_failure: Some(error),
+            receipt: None,
             lost_before: 0,
         };
         assert!(super::notification_retained_bytes(&notification) > 524_288);
@@ -7266,6 +7278,7 @@ mod source_connection_tests {
             service_instance: 1,
             value: vec![1],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         assert!(peer.shared.admit_managed_source_callback(

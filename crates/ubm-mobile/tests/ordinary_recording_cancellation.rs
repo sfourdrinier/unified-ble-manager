@@ -62,6 +62,7 @@ async fn cancelling_inflight_recorded_subscribe_retains_registration_and_no_owne
     // A host-global notification drop during CCCD enable must reach this
     // pending journal even though the active value route is not installed.
     let dropped = host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: "invalid".into(),
@@ -210,6 +211,7 @@ async fn cancellation_drop_scenario(test_name: &str, with_prefix: bool) {
             .expect("first recorded subscription has a native epoch");
         assert_eq!(
             host.ingest(RadioIngress::Notification {
+                receipt: None,
                 instance: Instance {
                     peer_id: POLAR.into(),
                     service_uuid: HR_SERVICE.into(),
@@ -265,6 +267,7 @@ async fn cancellation_drop_scenario(test_name: &str, with_prefix: bool) {
     .await
     .unwrap();
     let dropped = host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: OTHER.into(),
             service_uuid: "invalid".into(),

@@ -929,6 +929,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke(
     ): Int
+    external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer(
+    ): Int
     external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version(
     ): Int
     external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version_qualified(
@@ -1166,6 +1168,8 @@ internal object UniffiLib {
     external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_drain(`ptr`: Long,`maxItems`: Int,`maxBytes`: Int,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
     external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke(`ptr`: Long,`op`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`completion`: Long,uniffi_out_err: UniffiRustCallStatus,
+    ): Unit
+    external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer(`ptr`: Long,`requestJson`: RustBuffer.ByValue,`completion`: Long,uniffi_out_err: UniffiRustCallStatus,
     ): Unit
     external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_negotiate_scan_end_version(`ptr`: Long,`offeredJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
@@ -1636,6 +1640,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke() and 0xFFFF) != 36422) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer() and 0xFFFF) != 44471) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version() and 0xFFFF) != 27757) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2071,6 +2078,29 @@ public object FfiConverterLong: FfiConverter<Long, Long> {
 
     override fun write(value: Long, buf: ByteBuffer) {
         buf.putLong(value)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterDouble: FfiConverter<Double, Double> {
+    override fun lift(value: Double): Double {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Double {
+        return buf.getDouble()
+    }
+
+    override fun lower(value: Double): Double {
+        return value
+    }
+
+    override fun allocationSize(value: Double) = 8UL
+
+    override fun write(value: Double, buf: ByteBuffer) {
+        buf.putDouble(value)
     }
 }
 
@@ -3805,6 +3835,8 @@ public interface MobileCoreSessionInterface {
 
     fun `invoke`(`op`: kotlin.String, `argsJson`: kotlin.String, `completion`: MobileInvokeCompletion)
 
+    fun `nativeConsumer`(`requestJson`: kotlin.String, `completion`: MobileInvokeCompletion)
+
     fun `negotiateScanEndVersion`(`offeredJson`: kotlin.String): kotlin.String
 
     fun `negotiateScanEndVersionQualified`(`offeredJson`: kotlin.String): kotlin.String
@@ -3960,6 +3992,20 @@ open class MobileCoreSession: Disposable, AutoCloseable, MobileCoreSessionInterf
 
         FfiConverterString.lower(`op`),
         FfiConverterString.lower(`argsJson`),
+        FfiConverterTypeMobileInvokeCompletion.lower(`completion`),_status)
+}
+    }
+
+
+
+    override fun `nativeConsumer`(`requestJson`: kotlin.String, `completion`: MobileInvokeCompletion)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer(
+        it,
+
+        FfiConverterString.lower(`requestJson`),
         FfiConverterTypeMobileInvokeCompletion.lower(`completion`),_status)
 }
     }
@@ -6597,6 +6643,49 @@ public object FfiConverterTypeMobileManufacturerData: FfiConverterRustBuffer<Mob
 
 
 
+data class MobileNotificationReceipt (
+    var `receivedAtUtcMs`: kotlin.Double
+    ,
+    var `receivedAtMonotonicMs`: kotlin.Double
+    ,
+    var `clockId`: kotlin.String
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileNotificationReceipt: FfiConverterRustBuffer<MobileNotificationReceipt> {
+    override fun read(buf: ByteBuffer): MobileNotificationReceipt {
+        return MobileNotificationReceipt(
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileNotificationReceipt) = (
+            FfiConverterDouble.allocationSize(value.`receivedAtUtcMs`) +
+            FfiConverterDouble.allocationSize(value.`receivedAtMonotonicMs`) +
+            FfiConverterString.allocationSize(value.`clockId`)
+    )
+
+    override fun write(value: MobileNotificationReceipt, buf: ByteBuffer) {
+            FfiConverterDouble.write(value.`receivedAtUtcMs`, buf)
+            FfiConverterDouble.write(value.`receivedAtMonotonicMs`, buf)
+            FfiConverterString.write(value.`clockId`, buf)
+    }
+}
+
+
+
 data class MobileOrderedActivation (
     var `instance`: MobileInstance
     ,
@@ -8888,6 +8977,20 @@ sealed class MobileOrderedRecord {
         companion object
     }
 
+    data class ValueWithReceipt(
+        val `member`: uniffi.ubm_echo.MobileOrderedRegistration,
+        val `ordinal`: kotlin.ULong,
+        val `value`: kotlin.ByteArray,
+        val `delivery`: kotlin.String,
+        val `provenance`: kotlin.String,
+        val `receipt`: uniffi.ubm_echo.MobileNotificationReceipt) : MobileOrderedRecord()
+
+    {
+
+
+        companion object
+    }
+
 
 
 
@@ -8962,6 +9065,14 @@ public object FfiConverterTypeMobileOrderedRecord : FfiConverterRustBuffer<Mobil
                 FfiConverterULong.read(buf),
                 FfiConverterULong.read(buf),
                 FfiConverterUInt.read(buf),
+                )
+            12 -> MobileOrderedRecord.ValueWithReceipt(
+                FfiConverterTypeMobileOrderedRegistration.read(buf),
+                FfiConverterULong.read(buf),
+                FfiConverterByteArray.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterTypeMobileNotificationReceipt.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -9072,6 +9183,18 @@ public object FfiConverterTypeMobileOrderedRecord : FfiConverterRustBuffer<Mobil
                 + FfiConverterUInt.allocationSize(value.`recordIndex`)
             )
         }
+        is MobileOrderedRecord.ValueWithReceipt -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeMobileOrderedRegistration.allocationSize(value.`member`)
+                + FfiConverterULong.allocationSize(value.`ordinal`)
+                + FfiConverterByteArray.allocationSize(value.`value`)
+                + FfiConverterString.allocationSize(value.`delivery`)
+                + FfiConverterString.allocationSize(value.`provenance`)
+                + FfiConverterTypeMobileNotificationReceipt.allocationSize(value.`receipt`)
+            )
+        }
     }
 
     override fun write(value: MobileOrderedRecord, buf: ByteBuffer) {
@@ -9156,6 +9279,16 @@ public object FfiConverterTypeMobileOrderedRecord : FfiConverterRustBuffer<Mobil
                 FfiConverterULong.write(value.`epoch`, buf)
                 FfiConverterULong.write(value.`batchId`, buf)
                 FfiConverterUInt.write(value.`recordIndex`, buf)
+                Unit
+            }
+            is MobileOrderedRecord.ValueWithReceipt -> {
+                buf.putInt(12)
+                FfiConverterTypeMobileOrderedRegistration.write(value.`member`, buf)
+                FfiConverterULong.write(value.`ordinal`, buf)
+                FfiConverterByteArray.write(value.`value`, buf)
+                FfiConverterString.write(value.`delivery`, buf)
+                FfiConverterString.write(value.`provenance`, buf)
+                FfiConverterTypeMobileNotificationReceipt.write(value.`receipt`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -10808,6 +10941,18 @@ sealed class MobileRadioIngress {
         companion object
     }
 
+    data class NotificationWithReceipt(
+        val `instance`: uniffi.ubm_echo.MobileInstance,
+        val `epoch`: kotlin.ULong,
+        val `value`: kotlin.ByteArray,
+        val `receipt`: uniffi.ubm_echo.MobileNotificationReceipt) : MobileRadioIngress()
+
+    {
+
+
+        companion object
+    }
+
 
 
 
@@ -10880,6 +11025,12 @@ public object FfiConverterTypeMobileRadioIngress : FfiConverterRustBuffer<Mobile
             14 -> MobileRadioIngress.Dropped(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
+                )
+            15 -> MobileRadioIngress.NotificationWithReceipt(
+                FfiConverterTypeMobileInstance.read(buf),
+                FfiConverterULong.read(buf),
+                FfiConverterByteArray.read(buf),
+                FfiConverterTypeMobileNotificationReceipt.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -10999,6 +11150,16 @@ public object FfiConverterTypeMobileRadioIngress : FfiConverterRustBuffer<Mobile
                 + FfiConverterString.allocationSize(value.`detail`)
             )
         }
+        is MobileRadioIngress.NotificationWithReceipt -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeMobileInstance.allocationSize(value.`instance`)
+                + FfiConverterULong.allocationSize(value.`epoch`)
+                + FfiConverterByteArray.allocationSize(value.`value`)
+                + FfiConverterTypeMobileNotificationReceipt.allocationSize(value.`receipt`)
+            )
+        }
     }
 
     override fun write(value: MobileRadioIngress, buf: ByteBuffer) {
@@ -11086,6 +11247,14 @@ public object FfiConverterTypeMobileRadioIngress : FfiConverterRustBuffer<Mobile
                 buf.putInt(14)
                 FfiConverterString.write(value.`ingressClass`, buf)
                 FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
+            is MobileRadioIngress.NotificationWithReceipt -> {
+                buf.putInt(15)
+                FfiConverterTypeMobileInstance.write(value.`instance`, buf)
+                FfiConverterULong.write(value.`epoch`, buf)
+                FfiConverterByteArray.write(value.`value`, buf)
+                FfiConverterTypeMobileNotificationReceipt.write(value.`receipt`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

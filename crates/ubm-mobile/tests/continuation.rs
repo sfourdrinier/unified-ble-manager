@@ -56,6 +56,7 @@ fn setup_response(host: &ubm_mobile::MobileHost, radio: &Scripted, opcode: u8, s
     // A delayed peripheral PDU arrives on the currently installed native
     // callback; it does not carry the old mobile session epoch on the wire.
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -244,6 +245,24 @@ async fn cross_claim_late_stop_cannot_advance_setup_on_an_independently_held_gen
     }
 }
 
+// A borrowed lease has no radio callback. Wait for actual ownership before
+// advancing a held operation or disposing either caller.
+async fn wait_for_shared_link(session: &ubm_mobile::MobileSession) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let snapshot = ok(&call(session, "counters.describe", "{}").await);
+            let process = &snapshot["process"]["counters"];
+            if process["connectionLeases"] == 2 {
+                assert_eq!(process["physicalLinks"], 1);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("foreground and native sessions must both own the one physical link");
+}
+
 #[tokio::test]
 async fn authoritative_generation_change_allows_fresh_setup_after_claimed_timeout() {
     for platform in [MobilePlatform::Android, MobilePlatform::Apple] {
@@ -272,6 +291,7 @@ async fn authoritative_generation_change_allows_fresh_setup_after_claimed_timeou
             "operation.timed-out"
         );
         assert_eq!(writes.recv().await.unwrap(), vec![3, 0]);
+        wait_for_shared_link(&independent).await;
         dispose_native(&engine).await;
         assert_eq!(radio.count(RequestKind::Disconnect), 0);
         ok(&call(&independent, "session.dispose", "{}").await);
@@ -320,13 +340,16 @@ async fn authoritative_generation_change_allows_fresh_setup_after_claimed_timeou
             running.await.unwrap().unwrap()["event"],
             "continuation.completed"
         );
+        wait_for_shared_link(&replacement).await;
         assert_eq!(
             radio.count(RequestKind::Connect),
-            4,
-            "both generations admit an independent and a native lease"
+            2,
+            "one dial per generation"
         );
         dispose_native(&engine).await;
+        assert_eq!(radio.count(RequestKind::Disconnect), 1);
         ok(&call(&replacement, "session.dispose", "{}").await);
+        assert_eq!(radio.count(RequestKind::Disconnect), 2);
         host.shutdown().await;
     }
 }
@@ -450,15 +473,8 @@ async fn public_discovery_and_native_wake_share_the_same_physical_snapshot() {
         let engine = host.continuation();
         let native = engine.clone();
         let continuation = tokio::spawn(async move { native.execute(POLAR, &declaration()).await });
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if received.recv().await.unwrap().0 == RequestKind::Connect {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_shared_link(&foreground).await;
+        assert_eq!(radio.count(RequestKind::Connect), 1);
         radio.answer(held, RadioCompletion::Discovered(polar_services()));
         ok(&discovery.await.unwrap());
         tokio::time::timeout(std::time::Duration::from_secs(2), continuation)
@@ -588,6 +604,7 @@ async fn durable_mobile_collection_retains_context_and_survives_native_claim() {
             })
             .unwrap();
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: Instance {
                 peer_id: POLAR.into(),
                 service_uuid: HR_SERVICE.into(),
@@ -677,6 +694,7 @@ async fn durable_capacity_retains_the_sequential_prefix_under_group_commit() {
     let epoch = setup_notification_epoch(&radio);
     for sequence in 1u8..=12 {
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: Instance {
                 peer_id: POLAR.into(),
                 service_uuid: HR_SERVICE.into(),
@@ -966,6 +984,7 @@ async fn pristine_apple_restored_native_setup_collects_before_att_completion_wit
         };
         assert_eq!(
             host.ingest(RadioIngress::Notification {
+                receipt: None,
                 instance: instance.clone(),
                 epoch: *epoch,
                 value,
@@ -1087,6 +1106,7 @@ async fn setup_ack_before_att_completion_is_retained_and_replayed_after_native_l
                 })
                 .unwrap();
             host.ingest(RadioIngress::Notification {
+                receipt: None,
                 instance: Instance {
                     peer_id: POLAR.into(),
                     service_uuid: HR_SERVICE.into(),
@@ -1287,6 +1307,7 @@ async fn native_single_record_handoffs_replay_and_deliver_every_tail_on_both_pla
         let epoch = setup_notification_epoch(&radio);
         for byte in [72, 73] {
             host.ingest(RadioIngress::Notification {
+                receipt: None,
                 instance: Instance {
                     peer_id: POLAR.into(),
                     service_uuid: HR_SERVICE.into(),
@@ -1710,6 +1731,7 @@ async fn link_loss_retries_transient_failure_and_collects_values_without_js() {
     // Drain is deliberately not used as a readiness barrier: data must remain
     // queued until the foreground validates and acknowledges its handoff.
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.to_owned(),
             service_uuid: HR_SERVICE.to_owned(),
@@ -1808,6 +1830,7 @@ async fn native_continuation_never_wakes_an_unregistered_javascript_session() {
         })
         .unwrap();
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.to_owned(),
             service_uuid: HR_SERVICE.to_owned(),
@@ -1855,6 +1878,7 @@ async fn legacy_mobile_callback_client_consumes_all_batches_before_auto_ack() {
         let epoch = setup_notification_epoch(&radio);
         for byte in [72, 73] {
             host.ingest(RadioIngress::Notification {
+                receipt: None,
                 instance: Instance {
                     peer_id: POLAR.into(),
                     service_uuid: HR_SERVICE.into(),

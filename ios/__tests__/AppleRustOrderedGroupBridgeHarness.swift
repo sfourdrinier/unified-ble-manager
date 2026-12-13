@@ -589,7 +589,7 @@ import Foundation
       source.admit(route: a, bytes: Data([7, 8]), provenance: .notification)
       lastIngress?.reportLoss(member: a, count: UInt64.max)
       let loss = try take(10)
-      guard case let .value(member, sourceMember, epoch, _, value, .notification) = loss[0] else { fatalError("value") }
+      guard case let .value(member, sourceMember, epoch, _, value, .notification, _) = loss[0] else { fatalError("value") }
       precondition(member == 23 && sourceMember == lossDescriptor.members[0].sourceMember && epoch == lossDescriptor.members[0].epoch && value == Data([7, 8]))
       precondition(loss[1] == .terminal(.overflow, platformTail: .uncertain,
         rejected: .sourceLoss(memberID: 23, skippedRecords: UInt64.max)))
@@ -605,7 +605,7 @@ import Foundation
       try bridge.remove(groupID: 12)
       source.admit(route: b, bytes: Data([10]), provenance: .notification)
       let unaffected = try take(13)
-      guard case .value(memberID: 26, sourceMember: _, epoch: _, ordinal: _, value: let unaffectedValue, provenance: .notification) = unaffected.first else { fatalError("unrelated group") }
+      guard case .value(memberID: 26, sourceMember: _, epoch: _, ordinal: _, value: let unaffectedValue, provenance: .notification, receipt: _) = unaffected.first else { fatalError("unrelated group") }
       precondition(unaffectedValue == Data([10]))
       try bridge.close(groupID: 13)
       _ = try take(13)
@@ -625,7 +625,7 @@ import Foundation
       source.admit(route: a, bytes: Data([2]), provenance: .notification)
       let barrierBatch = try bridge.drain(groupID: 14)!
       precondition(barrierBatch.records.count == 3)
-      guard case .value(_, _, _, _, let before, _) = barrierBatch.records[0], case .barrier(99, .uncertain) = barrierBatch.records[1], case .value(_, _, _, _, let after, _) = barrierBatch.records[2] else { fatalError("barrier order") }
+      guard case .value(_, _, _, _, let before, _, _) = barrierBatch.records[0], case .barrier(99, .uncertain) = barrierBatch.records[1], case .value(_, _, _, _, let after, _, _) = barrierBatch.records[2] else { fatalError("barrier order") }
       precondition(before == Data([1]) && after == Data([2]))
       try bridge.acknowledge(groupID: 14, batchID: barrierBatch.id)
       try bridge.barrier(groupID: 14, id: 99)
@@ -768,7 +768,7 @@ import Foundation
     precondition(wakes.wait(timeout: .now() + 2) == .success, "an uncertain ack retry must re-wake still-buffered work")
     try queue.sync {
       guard let secondBatch = try wakeBridge.drain(groupID: 30) else { fatalError("missing second batch") }
-      guard case .value(memberID: 30, sourceMember: _, epoch: _, ordinal: 1, value: let second, provenance: .notification) = secondBatch.records.first else { fatalError("second value") }
+      guard case .value(memberID: 30, sourceMember: _, epoch: _, ordinal: 1, value: let second, provenance: .notification, receipt: _) = secondBatch.records.first else { fatalError("second value") }
       precondition(second == Data([2]))
       try wakeBridge.acknowledge(groupID: 30, batchID: secondBatch.id)
     }

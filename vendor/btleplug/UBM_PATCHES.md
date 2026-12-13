@@ -1,5 +1,28 @@
 # UBM patches to btleplug 0.12.0
 
+## Desktop notification receipt clocks
+
+The existing UBM peer source retains one optional `ValueNotification.receipt`
+per callback. CoreBluetooth samples on entry to the characteristic-value delegate,
+WinRT on entry to `ValueChanged` before copying the buffer, and the vendored
+BlueZ observer on entry to its D-Bus properties callback before decoding and
+queueing the signal. BlueZ establishes the shared monotonic origin before
+registering the observer. Events from one signal share its sample.
+
+The sample pairs UTC with elapsed monotonic time. The desktop bridge assigns
+one random clock ID for the lifetime of the linked backend's monotonic origin.
+Ordinary subscribers and ordered collections keep the same sample through
+reclaim, loss reporting, fanout and retry. These clocks measure host receipt.
+They do not establish peripheral sampling time, radio latency or wall-clock
+synchronization across processes.
+
+A synthetic or injected value without a sample stays unclocked. The legacy
+BlueZ `Peripheral::notifications` stream only exposes events at stream poll,
+so its mapper leaves receipt absent. The desktop peer source uses the
+synchronous observer instead. Linux `AcquireNotify` is a separate exclusive
+packet transport with a bytes-only contract. It does not feed the ordered
+source or journal. Loss and failure records carry no invented value times.
+
 ## Scoped native notification failures and observed WinRT PHY
 
 `ValueNotification.source_failure` retains the native structured callback error

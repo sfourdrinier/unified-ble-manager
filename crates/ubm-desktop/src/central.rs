@@ -1268,6 +1268,7 @@ pub enum NotificationPoll {
 #[derive(Debug, Clone)]
 pub enum OrderedIngressRecord {
     Value {
+        receipt: Option<ubm_core::central::NotificationReceipt>,
         member_id: u64,
         membership: ubm_core::ordered_notifications::Membership,
         ordinal: u64,
@@ -3713,6 +3714,10 @@ impl<B: RadioBoundary> DesktopCentral<B> {
 
     /// Claim an exact occurrence under the same source-order lock as close.
     /// On refusal the producer receives the original record back.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Refusal hands the producer its original record back for retry without allocating under source pressure."
+    )]
     pub fn retain_mobile_ordered_occurrence(
         &self,
         collection_id: u64,
@@ -4066,6 +4071,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             }
             match record {
                 OrderedIngressRecord::Value {
+                    receipt,
                     member_id,
                     membership,
                     ordinal,
@@ -4086,6 +4092,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                         &value,
                         delivery,
                         provenance,
+                        receipt,
                     )?;
                 }
                 OrderedIngressRecord::Marker { marker_id, ordinal } => {
@@ -5436,6 +5443,23 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         self.inner.peers.lock().await.get(peer_id).cloned()
     }
 
+    /// Inspect a live or establishing link under the core lock. A host
+    /// serializing connect options may need to reject a join before staging
+    /// a physical-only option. The callback must not block or reenter.
+    pub async fn with_live_connection_leases<T>(
+        &self,
+        peer_id: &str,
+        read: impl FnOnce(&[String]) -> T,
+    ) -> Option<T> {
+        let key = self.peer_key_for(peer_id).await?;
+        let core = self.inner.core.lock().await;
+        matches!(
+            core.connection_state(&key),
+            Some(ConnectionState::Connecting | ConnectionState::Connected)
+        )
+        .then(|| read(core.connection_leases(&key)))
+    }
+
     /// Every resolved radio peer with its core connection facts, ordered by
     /// radio peer id.
     pub async fn peer_records(&self) -> Vec<PeerRecord> {
@@ -6755,6 +6779,18 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         dest: &str,
         expected_generation: &str,
     ) -> Result<(), DesktopError> {
+        self.retain_admitted_connection_lease(peer_id, source, dest, expected_generation, None)
+            .await
+    }
+
+    pub(crate) async fn retain_admitted_connection_lease(
+        &self,
+        peer_id: &str,
+        source: &str,
+        dest: &str,
+        expected_generation: &str,
+        admission: Option<&ubm_core::central::OperationAdmission>,
+    ) -> Result<(), DesktopError> {
         const OP: &str = "connection.retain";
         let peer_key = self.known_peer_key(peer_id).await?;
         let gate = {
@@ -6781,6 +6817,15 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             return Err(contract_error(
                 BleErrorCode::OperationReset,
+                BleErrorDomain::Connection,
+                OP,
+            ));
+        }
+        if let Some(expected) = admission
+            && core.connection_lease_admission(&peer_key, source).as_ref() != Some(expected)
+        {
+            return Err(contract_error(
+                BleErrorCode::OwnershipDenied,
                 BleErrorDomain::Connection,
                 OP,
             ));
@@ -6978,6 +7023,35 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 )
                 .with_detail("previous half-open connection cleanup remains owned"));
             }
+            self.refuse_before_admission(&ctl, "connection.connect")?;
+            if core.connection_establishment_pending(&peer_key) {
+                return Err(contract_error(
+                    BleErrorCode::ConnectionAlreadyOwned,
+                    BleErrorDomain::Connection,
+                    "connection.connect",
+                ));
+            }
+            if core.connection_state(&peer_key) == Some(ConnectionState::Connected)
+                && core.holds_lease(&peer_key, lease)
+            {
+                // Service-change recovery re-enters connect on its own live
+                // lease. Preserve its exact release token and ownership count.
+                if core.lease_accepts_work(&peer_key, lease)
+                    && let Some(existing) = core.connection_lease_admission(&peer_key, lease)
+                {
+                    *admitted = Some(existing);
+                    return Ok(ConnectionHandle {
+                        connection_generation: core.connection_generation(&peer_key),
+                        peer_key,
+                    });
+                }
+                return Err(contract_error(
+                    BleErrorCode::LifecycleInvalidState,
+                    BleErrorDomain::Connection,
+                    "connection.connect.admission",
+                ));
+            }
+            let effects_before = core.typed_effects().len();
             let mut out = batch();
             let admission = core
                 .connect_with_admission(
@@ -6989,10 +7063,34 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 )
                 .map_err(DesktopError::from)?;
             let id = admission.operation_id().clone();
-            publish_or_refuse(&mut core, &ctl.ticket, &id, "connection.connect", None)?;
+            let borrowed = core.typed_effects()[effects_before..].iter().any(|effect| {
+                effect.kind() == CentralEffectKind::Borrow && effect.operation_id() == &id
+            });
+            let dispatch =
+                publish_or_refuse(&mut core, &ctl.ticket, &id, "connection.connect", None)
+                    .and_then(|()| core.dispatch_op(&id, &mut out).map_err(DesktopError::from));
+            if borrowed {
+                // Lease admission is local. Settle under this same lock. A
+                // second radio connect could evict the live GATT graph, and
+                // its cancellation cleanup could disconnect the first owner.
+                let result = dispatch.and_then(|_| {
+                    let handle = ConnectionHandle {
+                        connection_generation: core.connection_generation(&peer_key),
+                        peer_key: peer_key.clone(),
+                    };
+                    Self::settle_dispatched_success(&mut core, &id, handle, "connection.connect")
+                });
+                if result.is_err() {
+                    core.release_lease(&peer_key, lease, now_ms(), &mut out)
+                        .map_err(DesktopError::from)?;
+                } else {
+                    *admitted = Some(admission);
+                    lock_std(&self.inner.retired_leases).remove(&(peer_key, lease.to_owned()));
+                }
+                return result;
+            }
+            dispatch?;
             *admitted = Some(admission);
-            core.dispatch_op(&id, &mut out)
-                .map_err(DesktopError::from)?;
             (
                 id,
                 core.connection_generation(&peer_key),
@@ -8580,10 +8678,10 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             .collect())
     }
 
-    /// Settle a dispatched GATT verb whose radio call returned `Ok` (F03):
+    /// Settle a dispatched operation after local admission or radio success (F03):
     /// the core winner is the caller result; a stale-handle cause reports
     /// `gatt.stale-handle`.
-    fn settle_gatt_success<T>(
+    fn settle_dispatched_success<T>(
         core: &mut Central,
         operation: &OperationId,
         value: T,
@@ -8786,7 +8884,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                     Some(ConnectionState::Connected)
                 );
                 if link_live {
-                    Self::settle_gatt_success(&mut core, &operation, read, "gatt.read")
+                    Self::settle_dispatched_success(&mut core, &operation, read, "gatt.read")
                 } else {
                     // The OS reported the link lost: the same word every
                     // host reports (owner decision, 5.0). A release the app
@@ -9141,7 +9239,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             Wait::Done(Ok(())) => {
                 let mut core = self.inner.core.lock().await;
-                Self::settle_gatt_success(&mut core, &operation, (), "gatt.write")
+                Self::settle_dispatched_success(&mut core, &operation, (), "gatt.write")
             }
             Wait::Done(Err(error)) => {
                 let mut core = self.inner.core.lock().await;
@@ -9232,7 +9330,12 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             Wait::Done(Ok(bytes)) => {
                 let mut core = self.inner.core.lock().await;
-                Self::settle_gatt_success(&mut core, &operation, bytes, "gatt.read-descriptor")
+                Self::settle_dispatched_success(
+                    &mut core,
+                    &operation,
+                    bytes,
+                    "gatt.read-descriptor",
+                )
             }
             Wait::Done(Err(error)) => {
                 let mut core = self.inner.core.lock().await;
@@ -9341,7 +9444,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             Wait::Done(Ok(())) => {
                 let mut core = self.inner.core.lock().await;
-                Self::settle_gatt_success(&mut core, &operation, (), "gatt.write-descriptor")
+                Self::settle_dispatched_success(&mut core, &operation, (), "gatt.write-descriptor")
             }
             Wait::Done(Err(error)) => {
                 let mut core = self.inner.core.lock().await;
@@ -11640,7 +11743,16 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                     let central = DesktopCentral {
                         inner: Arc::clone(&inner),
                     };
-                    if inner.ordered_batches.get(&peer, collection).is_some() {
+                    // A recording or native receiver alone has its cleanup
+                    // token. Wake that owner instead of recording a spurious
+                    // ownership denial from an anonymous cleanup attempt.
+                    if let Some(owner) = inner.ordered_batches.get(&peer, collection) {
+                        let owner = owner.lock().await;
+                        if lock_std(&owner.delivery_state).recording_owner.is_some() {
+                            owner.data_ready.notify_one();
+                            return;
+                        }
+                        drop(owner);
                         let retry: std::pin::Pin<
                             Box<
                                 dyn Future<Output = Result<OrderedCleanupOutcome, DesktopError>>
@@ -14305,11 +14417,11 @@ async fn scan_loop<B: RadioBoundary>(inner: Arc<Inner<B>>, mut stop: watch::Rece
                         )
                         .await;
                     }
-                    Some(RadioEvent::NotificationWithProvenance { peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence, epoch, value, provenance, source_generation, source_ordinal }) => {
-                        deliver_with_provenance(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, ubm_core::central::NotificationSource { provenance, generation: source_generation, ordinal: source_ordinal }).await;
+                    Some(RadioEvent::NotificationWithProvenance { receipt, peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence, epoch, value, provenance, source_generation, source_ordinal }) => {
+                        deliver_with_evidence(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, receipt, Some(ubm_core::central::NotificationSource { provenance, generation: source_generation, ordinal: source_ordinal })).await;
                     }
                     Some(RadioEvent::NotificationWithReceipt { peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence, epoch, value, receipt }) => {
-                        deliver_with_receipt(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, Some(receipt)).await;
+                        deliver_with_evidence(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, Some(receipt), None).await;
                     }
                 }
             }
@@ -16055,15 +16167,16 @@ async fn deliver<B: RadioBoundary>(
     epoch: u64,
     value: Vec<u8>,
 ) {
-    deliver_with_receipt(inner, scope, epoch, value, None).await;
+    deliver_with_evidence(inner, scope, epoch, value, None, None).await;
 }
 
-async fn deliver_with_receipt<B: RadioBoundary>(
+async fn deliver_with_evidence<B: RadioBoundary>(
     inner: &Arc<Inner<B>>,
     scope: InstanceKey,
     epoch: u64,
     value: Vec<u8>,
     receipt: Option<ubm_core::central::NotificationReceipt>,
+    source: Option<ubm_core::central::NotificationSource>,
 ) {
     let routed = inner.subscriptions.lock().await.get(&scope).copied();
     let Some((path_index, routing_epoch)) = routed else {
@@ -16078,47 +16191,37 @@ async fn deliver_with_receipt<B: RadioBoundary>(
     {
         return;
     }
+    if receipt.as_ref().is_some_and(|stamp| !stamp.is_valid()) {
+        notification_source_failed(
+            inner,
+            scope,
+            epoch,
+            contract_error(
+                BleErrorCode::ProtocolMalformed,
+                BleErrorDomain::Gatt,
+                "gatt.notification.receipt",
+            ),
+        )
+        .await;
+        return;
+    }
     let delivered = {
         let mut core = inner.core.lock().await;
-        match receipt {
-            Some(receipt) => core
+        match (source, receipt) {
+            (Some(source), receipt) => core
+                .deliver_notification_value_with_provenance(
+                    path_index,
+                    &value,
+                    source,
+                    receipt.as_ref(),
+                )
+                .is_ok(),
+            (None, Some(receipt)) => core
                 .deliver_notification_value_with_receipt(path_index, &value, receipt)
                 .is_ok(),
-            None => core.deliver_notification_value(path_index, &value).is_ok(),
+            (None, None) => core.deliver_notification_value(path_index, &value).is_ok(),
         }
     };
-    if delivered {
-        let _ = inner.native_wake.send(());
-        if inner.observer.is_some() {
-            inner.signal(CentralSignal::Value { scope, value });
-        }
-    }
-}
-
-async fn deliver_with_provenance<B: RadioBoundary>(
-    inner: &Arc<Inner<B>>,
-    scope: InstanceKey,
-    epoch: u64,
-    value: Vec<u8>,
-    provenance: ubm_core::central::NotificationSource,
-) {
-    let routed = inner.subscriptions.lock().await.get(&scope).copied();
-    let Some((path, current)) = routed else {
-        return;
-    };
-    if epoch != current
-        || lock_std(&inner.notification_failures)
-            .get(&path)
-            .is_some_and(|failure| failure.epoch == epoch)
-    {
-        return;
-    }
-    let delivered = inner
-        .core
-        .lock()
-        .await
-        .deliver_notification_value_with_provenance(path, &value, provenance)
-        .is_ok();
     if delivered {
         let _ = inner.native_wake.send(());
         if inner.observer.is_some() {
@@ -19499,6 +19602,49 @@ mod adapter_tests {
         central.shutdown().await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn connect_cannot_borrow_an_unsettled_establishment_even_after_a_radio_event() {
+        let central = open().await;
+        central.boundary().block_op(FaultOp::Connect);
+        let mut pending = Box::pin(central.connect("pending", "owner", OpControl::unbounded()));
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(
+                pending.as_mut().poll(cx).is_pending()
+            ))
+            .await
+        );
+        let original_calls = central.boundary().calls();
+        for early_event in [false, true] {
+            if early_event {
+                super::reconcile_connected(&central.inner, "pending").await;
+            }
+            let error = central
+                .connect("pending", "borrower", OpControl::budget_ms(50))
+                .await
+                .expect_err("unsettled acquisition can still fail or be cancelled");
+            assert_eq!(error.code_str(), "connection.already-owned");
+        }
+        central.boundary().unblock_op(FaultOp::Connect);
+        let handle = pending
+            .await
+            .expect("original owner still acquires the link");
+        let cancelled = OpControl::unbounded();
+        cancelled.ticket.request_cancel();
+        let error = central
+            .connect("pending", "borrower", cancelled)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code_str(), "operation.aborted");
+        assert_eq!(
+            central
+                .with_core(|core| core.connection_lease_count(&handle.peer_key))
+                .await,
+            1
+        );
+        assert_eq!(central.boundary().calls(), original_calls);
+        central.shutdown().await;
+    }
+
     #[tokio::test]
     async fn connect_shares_live_link_by_default() {
         // FX1B: sharing is the default — a second connect leases the live
@@ -19518,8 +19664,11 @@ mod adapter_tests {
             .with_core(|core| core.connection_state(&handle.peer_key))
             .await;
         assert_eq!(state, Some(ConnectionState::Connected));
-        let joined = central
-            .connect("peer-1", "lease-b", OpControl::budget_ms(5000))
+        central
+            .boundary()
+            .fail_next(FaultOp::Connect, "link already active");
+        let (joined, admission) = central
+            .connect_with_admission("peer-1", "lease-b", OpControl::budget_ms(5000))
             .await
             .expect("second lease joins the live link");
         assert_eq!(
@@ -19530,6 +19679,34 @@ mod adapter_tests {
             .with_core(|core| core.connection_lease_count(&handle.peer_key))
             .await;
         assert_eq!(leases, 2, "two leases on the shared link");
+        let (_, retry) = central
+            .connect_with_admission("peer-1", "lease-b", OpControl::unbounded())
+            .await
+            .expect("service-change recovery keeps the same lease");
+        assert_eq!(retry, admission, "the original release token remains valid");
+        assert_eq!(
+            central
+                .with_core(|core| core.connection_lease_count(&handle.peer_key))
+                .await,
+            2
+        );
+        assert!(
+            !central
+                .release_connection_lease_exact(
+                    "peer-1",
+                    "lease-b",
+                    &admission,
+                    OpControl::unbounded()
+                )
+                .await
+                .expect("release the borrowed lease only")
+        );
+        assert_eq!(
+            central
+                .with_core(|core| core.connection_lease_count(&handle.peer_key))
+                .await,
+            1
+        );
         central
             .disconnect("peer-1", "lease-a", OpControl::unbounded())
             .await
@@ -19838,31 +20015,21 @@ mod adapter_tests {
                 ))
                 .await
             );
+            let peer_key = central.peer_key_for("peer").await.unwrap();
             let generation = central
-                .with_core(|core| core.connection_generation("platform-guid:peer"))
-                .await;
-            let mut second = Box::pin(central.connect("peer", "b", OpControl::unbounded()));
-            assert!(
-                std::future::poll_fn(|cx| std::task::Poll::Ready(
-                    second.as_mut().poll(cx).is_pending()
-                ))
+                .with_core(|core| core.connection_generation(&peer_key))
                 .await
-            );
+                .unwrap();
+            let second = central
+                .connect("peer", "b", OpControl::budget_ms(100))
+                .await
+                .expect_err("an unsettled generation cannot be borrowed");
+            assert_eq!(second.code_str(), "connection.already-owned");
             assert_eq!(
                 central
-                    .boundary()
-                    .calls()
-                    .iter()
-                    .filter(|call| call.as_str() == "connect")
-                    .count(),
-                2,
-                "both native acquisitions admitted"
-            );
-            assert_eq!(
-                central
-                    .with_core(|core| core.connection_generation("platform-guid:peer"))
+                    .with_core(|core| core.connection_lease_count(&peer_key))
                     .await,
-                generation
+                1
             );
             if explicit_cancel {
                 central.cancel(&ticket).await.unwrap();
@@ -19876,21 +20043,32 @@ mod adapter_tests {
                 .await
             );
             central.boundary().unblock_all(FaultOp::Connect);
-            let second_state =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(second.as_mut().poll(cx))).await;
-            assert!(
-                !matches!(&second_state, std::task::Poll::Ready(Ok(_))),
-                "B cannot return an unusable handle: {second_state:?}"
-            );
             central.boundary().unblock_op(FaultOp::Disconnect);
-            let a = first.await;
-            let b = match second_state {
-                std::task::Poll::Ready(result) => result,
-                std::task::Poll::Pending => second.await,
-            };
-            assert!(a.is_err());
-            assert_eq!(b.unwrap_err().code_str(), "connection.stale");
+            let error = first.await.unwrap_err();
+            assert_eq!(
+                error.code_str(),
+                if explicit_cancel {
+                    "operation.aborted"
+                } else {
+                    "connection.failed"
+                }
+            );
             assert!(!central.boundary().link_connected("peer"));
+            assert_eq!(
+                central
+                    .boundary()
+                    .calls()
+                    .iter()
+                    .filter(|call| call.as_str() == "connect")
+                    .count(),
+                1,
+                "neither the refused borrower nor cleanup can redial the lost link"
+            );
+            let retry = central
+                .connect("peer", "b", OpControl::unbounded())
+                .await
+                .unwrap();
+            assert_ne!(retry.connection_generation.unwrap(), generation);
             assert!(central.shutdown().await.is_released());
         }
     }
@@ -19899,13 +20077,7 @@ mod adapter_tests {
     async fn half_open_cleanup_refused_overlap_keeps_other_peer_usable() {
         let central = open().await;
         ready_peer(&central, "other", vec![hrm_service()]).await;
-        central.boundary().block_op(FaultOp::Connect);
         central.boundary().block_op(FaultOp::Disconnect);
-        let mut b = Box::pin(central.connect("peer", "b", OpControl::unbounded()));
-        assert!(
-            std::future::poll_fn(|cx| std::task::Poll::Ready(b.as_mut().poll(cx).is_pending()))
-                .await
-        );
         central
             .boundary()
             .fail_next(FaultOp::Connect, "ordinary A refusal");
@@ -19920,16 +20092,19 @@ mod adapter_tests {
                 .await,
             Some(super::ConnectionState::Lost)
         );
-        central.boundary().unblock_all(FaultOp::Connect);
+        // A refusal retains physical cleanup. A replacement must wait for
+        // that receipt and cannot attach to the lost generation.
+        let old = central
+            .with_core(|core| core.connection_generation("platform-guid:peer"))
+            .await
+            .unwrap();
+        let calls = central.boundary().calls();
+        let mut b = Box::pin(central.connect("peer", "b", OpControl::unbounded()));
         assert!(
             std::future::poll_fn(|cx| std::task::Poll::Ready(b.as_mut().poll(cx).is_pending()))
                 .await
         );
-        central.boundary().unblock_op(FaultOp::Disconnect);
-        let (a, b) = tokio::join!(a, b);
-        assert_eq!(a.unwrap_err().code_str(), "connection.failed");
-        assert_eq!(b.unwrap_err().code_str(), "connection.stale");
-        assert!(!central.boundary().link_connected("peer"));
+        assert_eq!(central.boundary().calls(), calls, "no dial during cleanup");
         assert!(central.boundary().link_connected("other"));
         assert_eq!(
             central
@@ -19939,6 +20114,12 @@ mod adapter_tests {
                 .value,
             vec![0x42]
         );
+        central.boundary().unblock_op(FaultOp::Disconnect);
+        assert_eq!(a.await.unwrap_err().code_str(), "connection.failed");
+        assert!(!central.boundary().link_connected("peer"));
+        let replacement = b.await.unwrap();
+        assert_ne!(replacement.connection_generation.unwrap(), old);
+        assert!(central.boundary().link_connected("peer"));
         assert!(central.shutdown().await.is_released());
     }
 
@@ -21255,16 +21436,17 @@ mod adapter_tests {
         assert_eq!(members.len(), 2);
         super::lock_std(&central.inner.peer_notification_sources).insert("peer".into(), 8);
         for (index, (scope, epoch)) in members.iter().enumerate() {
-            super::deliver_with_provenance(
+            super::deliver_with_evidence(
                 &central.inner,
                 scope.clone(),
                 *epoch,
                 vec![1],
-                ubm_core::central::NotificationSource {
+                None,
+                Some(ubm_core::central::NotificationSource {
                     provenance: ubm_core::central::NotificationProvenance::ReadOrNotification,
                     generation: 8,
                     ordinal: index as u64 + 1,
-                },
+                }),
             )
             .await;
         }
@@ -22483,6 +22665,62 @@ mod adapter_tests {
                 .unwrap(),
             super::NotificationPoll::SourceFailed(_)
         ));
+        central.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn malformed_callback_clocks_fail_only_the_current_route() {
+        let central = open().await;
+        ready_peer(&central, "peer", vec![hrm_service(), second_hrm_service()]).await;
+        for occurrence in 0..2 {
+            let selector = hrm_selector(occurrence);
+            central
+                .subscribe("peer", &selector, "live", None, OpControl::unbounded())
+                .await
+                .unwrap();
+            let (scope, epoch) = central.boundary().enable_epochs().pop().unwrap();
+            let source = (occurrence == 1).then_some(ubm_core::central::NotificationSource {
+                provenance: ubm_core::central::NotificationProvenance::Notification,
+                generation: 8,
+                ordinal: 1,
+            });
+            let invalid = ubm_core::central::NotificationReceipt {
+                received_at_utc_ms: 100.5,
+                received_at_monotonic_ms: -1.0,
+                clock_id: "broken".into(),
+            };
+            super::deliver_with_evidence(
+                &central.inner,
+                scope.clone(),
+                epoch.wrapping_add(1),
+                vec![0],
+                Some(invalid.clone()),
+                source,
+            )
+            .await;
+            super::deliver(&central.inner, scope.clone(), epoch, vec![1]).await;
+            super::deliver_with_evidence(
+                &central.inner,
+                scope.clone(),
+                epoch,
+                vec![2],
+                Some(invalid),
+                source,
+            )
+            .await;
+            super::deliver(&central.inner, scope, epoch, vec![3]).await;
+            assert_eq!(
+                central
+                    .poll_notification("peer", &selector, "live")
+                    .await
+                    .unwrap(),
+                super::NotificationPoll::Value(vec![1])
+            );
+            assert!(
+                matches!(central.poll_notification("peer", &selector, "live").await.unwrap(),
+                super::NotificationPoll::SourceFailed(error) if error.code_str() == "protocol.malformed")
+            );
+        }
         central.shutdown().await;
     }
 
@@ -26073,6 +26311,7 @@ mod adapter_tests {
                 .unwrap();
         }
         let value = |ordinal| Ingress::Value {
+            receipt: None,
             member_id: 5,
             membership,
             ordinal,
@@ -26091,6 +26330,7 @@ mod adapter_tests {
                 101,
                 &source,
                 RetainedRecord::Value {
+                    receipt: None,
                     membership,
                     ordinal: 2,
                     value: vec![2; 9],
@@ -26369,6 +26609,7 @@ mod adapter_tests {
         }
         wake.notified().await;
         let value = |ordinal, bytes: Vec<u8>| Ingress::Value {
+            receipt: None,
             member_id: 5,
             membership,
             ordinal,
@@ -26485,7 +26726,7 @@ mod adapter_tests {
         for id in [101, 102] {
             for (ordinal, expected) in [(4, vec![1, 2]), (9, vec![3, 4])] {
                 assert!(
-                    matches!(central.poll_mobile_ordered_ingress(id, &source).unwrap(), Poll::Record(Record::Value { ordinal: actual, member: 5, membership: actual_member, value, delivery: ObservedDelivery::Indication, provenance: NotificationProvenance::Notification }) if actual == ordinal && actual_member == membership && value == expected)
+                    matches!(central.poll_mobile_ordered_ingress(id, &source).unwrap(), Poll::Record(Record::Value { ordinal: actual, member: 5, membership: actual_member, value, delivery: ObservedDelivery::Indication, provenance: NotificationProvenance::Notification, receipt: None }) if actual == ordinal && actual_member == membership && value == expected)
                 );
             }
             assert!(matches!(
@@ -26665,6 +26906,7 @@ mod adapter_tests {
                 .is_err()
         );
         let oversized = || super::OrderedIngressRecord::Value {
+            receipt: None,
             member_id: 5,
             membership,
             ordinal: 1,
@@ -26704,6 +26946,7 @@ mod adapter_tests {
                 11,
                 &source,
                 super::OrderedIngressRecord::Value {
+                    receipt: None,
                     member_id: 5,
                     membership,
                     ordinal: u64::MAX,
@@ -26923,6 +27166,7 @@ mod adapter_tests {
                 17,
                 &source,
                 super::OrderedIngressRecord::Value {
+                    receipt: None,
                     member_id: 1,
                     membership,
                     ordinal: 1,
@@ -28988,6 +29232,7 @@ mod adapter_tests {
     }
 
     include!("central/reclaim_authority_regression_tests.rs");
+    include!("central/native_consumer_tests.rs");
 
     #[tokio::test]
     async fn recorder_start_receipt_replays_after_waiter_cancellation() {
@@ -32473,8 +32718,25 @@ mod adapter_tests {
             (state.claims[0].scope.clone(), state.claims[0].epoch)
         };
         central
+            .subscribe(
+                "overflow-group",
+                &hrm_selector(0),
+                "live",
+                None,
+                OpControl::budget_ms(5000),
+            )
+            .await
+            .unwrap();
+        let stamp = ubm_core::central::NotificationReceipt {
+            received_at_utc_ms: -10.125,
+            received_at_monotonic_ms: 25.375,
+            clock_id: "before-reset".into(),
+        };
+        let mut wakes = central.native_wakes();
+        central
             .boundary()
-            .push_event(RadioEvent::Notification {
+            .push_event(RadioEvent::NotificationWithReceipt {
+                receipt: stamp.clone(),
                 peer_id: scope.0,
                 service_uuid: scope.1,
                 service_occurrence: scope.2,
@@ -32484,6 +32746,32 @@ mod adapter_tests {
                 value: vec![42],
             })
             .expect("synthetic event admission failed");
+        let live = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let item = central
+                    .poll_notification("overflow-group", &hrm_selector(0), "live")
+                    .await
+                    .unwrap();
+                if item != crate::NotificationPoll::Empty {
+                    return item;
+                }
+                // Wakes coalesce across ordinary and ordered subscribers. The FIFO
+                // above is authoritative even if multiple wake edges arrived.
+                assert!(!matches!(
+                    wakes.recv().await,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)
+                ));
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            live,
+            crate::NotificationPoll::ValueWithReceipt {
+                value: vec![42],
+                receipt: stamp.clone()
+            }
+        );
         central
             .boundary()
             .stage_ordered_source_loss("overflow-group", Some(3))
@@ -32519,7 +32807,7 @@ mod adapter_tests {
             .await
             .unwrap();
         assert!(
-            matches!(&delivery.poll, Poll::Record(Record::Value { value, .. }) if value == &[42])
+            matches!(&delivery.poll, Poll::Record(Record::Value { value, receipt: Some(r), .. }) if value == &[42] && r == &stamp)
         );
         assert_eq!(
             central

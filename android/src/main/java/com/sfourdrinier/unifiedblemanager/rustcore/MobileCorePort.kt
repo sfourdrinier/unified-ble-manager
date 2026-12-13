@@ -126,6 +126,11 @@ interface MobileCorePort {
   fun hostInstalled(): Boolean
   /** [backgroundScope] names the module instance whose foreground-service leases the session shares. */
   fun openSession(owner: String, expectedWireRevision: String, backgroundScope: String): String
+  /** A native session's service leases end with its own successful dispose. */
+  fun openNativeSession(owner: String, expectedWireRevision: String): String =
+    throw RustCoreRejection("capability.unsupported", "capability", "session.open-native", "requires a binding-scoped host")
+  fun nativeConsumer(sessionId: Long, requestJson: String, callback: MobileCoreBridge.InvokeCallback): Unit =
+    throw RustCoreRejection("capability.unsupported", "capability", "session.native-consumer", "requires a binding-scoped host")
   /** Releases every foreground-service lease of [backgroundScope]; the cleanup record JSON. */
   fun releaseBackgroundScope(backgroundScope: String): String
   fun invoke(sessionId: Long, op: String, argsJson: String, callback: MobileCoreBridge.InvokeCallback)
@@ -211,7 +216,7 @@ interface MobileCorePort {
   fun ingestConnection(peerId: String, connected: Boolean, status: Int?): Int
   fun ingestConnectionForGeneration(peerId: String, expectedGeneration: String, connected: Boolean, status: Int?): Int
   fun ingestServicesChanged(peerId: String): Int
-  fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int
+  fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int
   fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure): Int
   fun ingestAdapterState(state: AdapterFacts): Int
   fun ingestScanFailed(detail: String): Int
@@ -444,15 +449,16 @@ object JniMobileCorePort : MobileCorePort {
 
   override fun ingestServicesChanged(peerId: String): Int = MobileCoreBridge.nativeIngestServicesChanged(peerId)
 
-  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int =
-    MobileCoreBridge.nativeIngestNotification(
+  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int =
+    MobileCoreBridge.nativeIngestNotificationWithReceipt(
       instance.peerId,
       instance.serviceUuid,
       instance.serviceOccurrence,
       instance.characteristicUuid,
       instance.characteristicOccurrence,
       epoch,
-      value
+      value,
+      receipt
     )
 
   override fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure): Int =
@@ -644,6 +650,10 @@ class JniBoundMobileCorePort(
 
   override fun openSession(owner: String, expectedWireRevision: String, backgroundScope: String) =
     MobileCoreBridge.nativeOpenSessionForBinding(binding(), owner, expectedWireRevision, backgroundScope)
+  override fun openNativeSession(owner: String, expectedWireRevision: String) =
+    MobileCoreBridge.nativeOpenConsumerSessionForBinding(binding(), owner, expectedWireRevision)
+  override fun nativeConsumer(sessionId: Long, requestJson: String, callback: MobileCoreBridge.InvokeCallback) =
+    MobileCoreBridge.nativeConsumerForBinding(binding(), sessionId, requestJson, callback)
   override fun releaseBackgroundScope(backgroundScope: String) =
     MobileCoreBridge.nativeReleaseBackgroundScopeForBinding(binding(), backgroundScope)
   override fun invoke(sessionId: Long, op: String, argsJson: String, callback: MobileCoreBridge.InvokeCallback) =
@@ -815,15 +825,16 @@ class JniBoundMobileCorePort(
 
   override fun ingestServicesChanged(peerId: String): Int = MobileCoreBridge.nativeIngestServicesChangedForBinding(binding(), peerId)
 
-  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int =
-    MobileCoreBridge.nativeIngestNotificationForBinding(binding(),
+  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int =
+    MobileCoreBridge.nativeIngestNotificationWithReceiptForBinding(binding(),
       instance.peerId,
       instance.serviceUuid,
       instance.serviceOccurrence,
       instance.characteristicUuid,
       instance.characteristicOccurrence,
       epoch,
-      value
+      value,
+      receipt
     )
 
   override fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure): Int =

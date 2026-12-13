@@ -4,6 +4,25 @@
 
 All notable changes to `unified-ble-manager` are documented here.
 
+## [Unreleased]
+
+## [5.3.0] - 2026-12-13
+
+- Add application-owned native notification consumers on Apple, Android and
+  Tauri. A host can retain ordered batches across bridge replacement, report
+  gaps, and confirm delivery or durable storage independently of JavaScript.
+- Share an established connection across compatible leases without redialing.
+  Keep the original mobile connection-loss and service-change causes.
+- Fix a race that could keep a joined scan’s terminal evidence busy after
+  delivery when another reader was opening a recovery record.
+- Keep native notification receipt times through ordered delivery, retries,
+  recording and replay. Ordinary and ordered consumers of one timestamped
+  callback share its UTC and monotonic samples. A missing receipt stays absent.
+- Upgrade JavaScript and native artifacts together. New native ordered
+  recordings use row revision 3. Readers retain support for earlier rows,
+  which do not contain native receipt times. Web recordings continue to use
+  their existing format.
+
 ## [5.2.6] - 2026-11-21
 
 - On Apple, retire the CoreBluetooth callback owner when powering off with

@@ -18,6 +18,12 @@ import CoreBluetooth
 import CoreFoundation
 import Foundation
 
+extension OwnedNotificationReceipt {
+  var mobile: MobileNotificationReceipt {
+    MobileNotificationReceipt(receivedAtUtcMs: receivedAtUtcMs, receivedAtMonotonicMs: receivedAtMonotonicMs, clockId: clockId)
+  }
+}
+
 /// The OS radio seam the adapter drives. `OwnedCoreBluetoothProtocolRadio`
 /// is the production driver; the Apple harness scripts one.
 protocol UnifiedBleRustRadioDriver: AnyObject {
@@ -359,7 +365,7 @@ struct UnifiedBleRustRadioAdapterCounters: Equatable {
   var unknownConnectionLosses: UInt64 = 0
 }
 
-final class UnifiedBleRustRadioAdapter: NSObject, MobilePlatformRadio, OwnedCoreBluetoothProtocolRadioDelegate, OwnedCoreBluetoothFencedBorrower, OwnedScanLossReceiver, OwnedScanAdvertisementReceiver, OwnedDeferredNotificationFailureReceiver, OwnedNotificationFailureRetention,
+final class UnifiedBleRustRadioAdapter: NSObject, MobilePlatformRadio, OwnedCoreBluetoothProtocolRadioDelegate, OwnedCoreBluetoothFencedBorrower, OwnedScanLossReceiver, OwnedScanAdvertisementReceiver, OwnedNotificationValueReceiver, OwnedDeferredNotificationFailureReceiver, OwnedNotificationFailureRetention,
   @unchecked Sendable
 {
   private struct Subscription {
@@ -2404,13 +2410,17 @@ final class UnifiedBleRustRadioAdapter: NSObject, MobilePlatformRadio, OwnedCore
   }
 
   func protocolRadioDidReceiveNotification(_ subscriptionIdentifier: String, value: NSData) {
+    receiveNotification(subscriptionIdentifier, value: value as Data, receipt: .capture())
+  }
+
+  func receiveNotification(_ subscriptionIdentifier: String, value: Data, receipt: OwnedNotificationReceipt) {
     guard let subscription = subscriptionsById[subscriptionIdentifier] else {
       return ingest(.dropped(
         ingressClass: "notification",
         detail: "CoreBluetooth delivered a value for subscription \(subscriptionIdentifier), which this radio does not own"
       ))
     }
-    ingest(.notification(instance: subscription.instance, epoch: subscription.epoch, value: value as Data))
+    ingest(.notificationWithReceipt(instance: subscription.instance, epoch: subscription.epoch, value: value, receipt: receipt.mobile))
   }
 
   /// The CoreBluetooth callback path may use the one independently reserved

@@ -25,6 +25,7 @@ pub mod build_identity {
 }
 
 use core_backend::{CoreSession, EchoError, SharedCore, StagedError};
+pub use ubm_core::central::NotificationReceipt as MobileNotificationReceipt;
 // The mobile owner's UDL types must be nameable at the crate root for the
 // generated scaffolding.
 pub use mobile::{

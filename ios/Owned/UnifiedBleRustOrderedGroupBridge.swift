@@ -555,7 +555,7 @@ final class UnifiedBleRustOrderedGroupBridge {
   }
 
   enum Record: Equatable {
-    case value(memberID: UInt64, sourceMember: UInt64, epoch: UInt64, ordinal: UInt64, value: Data, provenance: OwnedOrderedNotificationIngress.Provenance)
+    case value(memberID: UInt64, sourceMember: UInt64, epoch: UInt64, ordinal: UInt64, value: Data, provenance: OwnedOrderedNotificationIngress.Provenance, receipt: OwnedNotificationReceipt? = nil)
     case fence(memberID: UInt64, sourceMember: UInt64, epoch: UInt64, platformTail: OwnedOrderedNotificationIngress.PlatformTail)
     case barrier(id: UInt64, platformTail: OwnedOrderedNotificationIngress.PlatformTail)
     case marker(id: UInt64, ordinal: UInt64)
@@ -1384,9 +1384,9 @@ final class UnifiedBleRustOrderedGroupBridge {
     }
     let records: [Record] = events.map { event in
       switch event {
-      case let .value(route, epoch, ordinal, bytes, provenance):
+      case let .value(route, epoch, ordinal, bytes, provenance, receipt):
         guard let binding = group.byEpoch[RouteEpoch(route: route, epoch: epoch)] else { return .bridgeFailure }
-        return .value(memberID: binding.memberID, sourceMember: binding.claim.token, epoch: epoch, ordinal: ordinal, value: bytes, provenance: provenance)
+        return .value(memberID: binding.memberID, sourceMember: binding.claim.token, epoch: epoch, ordinal: ordinal, value: bytes, provenance: provenance, receipt: receipt)
       case let .fence(route, epoch, tail):
         guard let binding = group.byEpoch[RouteEpoch(route: route, epoch: epoch)] else { return .bridgeFailure }
         return .fence(memberID: binding.memberID, sourceMember: binding.claim.token, epoch: epoch, platformTail: tail)

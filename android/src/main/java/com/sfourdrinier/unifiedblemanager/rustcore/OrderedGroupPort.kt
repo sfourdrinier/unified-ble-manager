@@ -5,6 +5,7 @@ import com.sfourdrinier.unifiedblemanager.radio.AndroidNativeGraphIdentity
 import com.sfourdrinier.unifiedblemanager.radio.OrderedLocalCleanupStatus
 import com.sfourdrinier.unifiedblemanager.radio.AndroidOrderedAdmission
 import com.sfourdrinier.unifiedblemanager.radio.AndroidOrderedOpenSlots
+import com.ubm.core.MobileCoreBridge
 
 internal data class OrderedPortRegistration(val memberId: ULong, val sourceMember: ULong, val epoch: ULong)
 internal data class OrderedPortOpen(val generation: ULong, val members: List<OrderedPortRegistration>)
@@ -24,7 +25,7 @@ internal sealed interface OrderedPortRejected {
   data object Unmapped : OrderedPortRejected
 }
 internal sealed interface OrderedPortRecord {
-  data class Value(val member: OrderedPortRegistration, val ordinal: ULong, val bytes: ByteArray) : OrderedPortRecord
+  data class Value(val member: OrderedPortRegistration, val ordinal: ULong, val bytes: ByteArray, val receipt: MobileCoreBridge.NotificationReceipt?) : OrderedPortRecord
   data class Loss(val loss: OrderedPortLoss) : OrderedPortRecord
   data class Fence(val member: OrderedPortRegistration, val uncertainTail: Boolean) : OrderedPortRecord
   data class Barrier(val barrierId: ULong, val uncertainTail: Boolean) : OrderedPortRecord

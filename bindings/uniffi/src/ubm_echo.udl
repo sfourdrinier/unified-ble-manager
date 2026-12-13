@@ -127,6 +127,14 @@ interface MobileOrderedRejected {
     Marker(u64 marker_id);
     Unmapped();
 };
+// The same native callback stamp accompanies each ordered and ordinary delivery.
+// Appended enum variants leave existing unstamped payloads unambiguous.
+[Remote]
+dictionary MobileNotificationReceipt {
+    f64 received_at_utc_ms;
+    f64 received_at_monotonic_ms;
+    string clock_id;
+};
 [Enum]
 interface MobileOrderedRecord {
     Value(MobileOrderedRegistration member, u64 ordinal, bytes value, string delivery, string provenance);
@@ -140,6 +148,7 @@ interface MobileOrderedRecord {
     SubsequentSourceFailure(MobilePlatformFailure failure);
     FailureObservationsOmitted();
     SubsequentSourceFailureV2(MobilePlatformFailure failure, MobileInstance instance, string source_generation, u64 source_member, u64 epoch, u64 batch_id, u32 record_index);
+    ValueWithReceipt(MobileOrderedRegistration member, u64 ordinal, bytes value, string delivery, string provenance, MobileNotificationReceipt receipt);
 };
 
 // Every enum-like string field carries the frozen wire string documented in
@@ -396,6 +405,7 @@ interface MobileRadioIngress {
     WriteReadiness(string peer_id, boolean ready);
     Restored(sequence<MobileRestoredPeer> peers);
     Dropped(string ingress_class, string detail);
+    NotificationWithReceipt(MobileInstance instance, u64 epoch, bytes value, MobileNotificationReceipt receipt);
 };
 
 interface MobileCoreHost {
@@ -554,6 +564,7 @@ interface MobileCoreSession {
     void stop_ordered_recording(string id, MobileInvokeCompletion completion);
     void ordered_recording_context(string id, MobileInvokeCompletion completion);
     void start_ordered_recording(string handle, string recording_id, string max_bytes, string max_records, string declaration_json, u64 budget_ms, MobileInvokeCompletion completion);
+    void native_consumer(string request_json, MobileInvokeCompletion completion);
     void invoke(string op, string args_json, MobileInvokeCompletion completion);
     string drain(u32 max_items, u32 max_bytes);
 };

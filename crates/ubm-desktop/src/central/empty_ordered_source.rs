@@ -528,6 +528,7 @@ mod tests {
             .install(key.clone(), 4, 2, MAX_STREAM_BYTE_CAPACITY as usize)
             .unwrap();
         let value = OrderedIngressRecord::Value {
+            receipt: None,
             member_id: 1,
             membership: ubm_core::ordered_notifications::Membership {
                 member: 1,

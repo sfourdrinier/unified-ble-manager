@@ -2,6 +2,7 @@
 
 package com.sfourdrinier.unifiedblemanager.rustcore
 
+import com.sfourdrinier.unifiedblemanager.rustcore.CapturedSessionReply as Captured
 import com.ubm.core.MobileCoreBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -359,30 +360,6 @@ class RustCoreSessionsTest {
     val envelope = RustCoreJson.parse(result!!) as Map<*, *>
     assertEquals(setOf("ok", "error", "commit", "retryability"), envelope.keys)
     assertEquals("never", envelope["retryability"])
-  }
-
-  private class Captured : RustCoreSessions.Reply {
-    val resolved = mutableListOf<String?>()
-    val rejected = mutableListOf<RustCoreRejection>()
-    override fun resolve(value: String?) {
-      resolved.add(value)
-    }
-
-    override fun reject(rejection: RustCoreRejection) {
-      rejected.add(rejection)
-    }
-
-    fun single(): String? {
-      assertEquals("rejections: ${rejected.map { it.toJson() }}", 0, rejected.size)
-      assertEquals(1, resolved.size)
-      return resolved[0]
-    }
-
-    fun rejection(): RustCoreRejection {
-      assertEquals(0, resolved.size)
-      assertEquals(1, rejected.size)
-      return rejected[0]
-    }
   }
 
   private fun open(): Captured = Captured().also { sessions.openSession("manager-a", "ubm-mobile-wire/3", it) }
@@ -824,10 +801,4 @@ class RustCoreSessionsTest {
     sessions.restorationIdentity("{\"restorationId\":\"polar\",\"generation\":\"g1\"}", reply)
     assertEquals("platform.failure", reply.rejection().code)
   }
-
-  private fun unusedRadioHost(): MobileCoreBridge.RadioHost =
-    java.lang.reflect.Proxy.newProxyInstance(
-      javaClass.classLoader,
-      arrayOf(MobileCoreBridge.RadioHost::class.java)
-    ) { _, method, _ -> throw AssertionError("radio host must not be driven here: ${method.name}") } as MobileCoreBridge.RadioHost
 }

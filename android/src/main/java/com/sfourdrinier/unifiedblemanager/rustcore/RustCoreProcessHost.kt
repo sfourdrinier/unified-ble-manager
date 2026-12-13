@@ -456,6 +456,26 @@ class RustCoreProcessHost(
     }
   }
 
+  /**
+   * Open on the installed radio without acquiring a React context or claiming
+   * a continuation. Supply an application-owned background executor
+   * that stays live through final close. Drain on each coalesced wake until
+   * the outbox reports no more work.
+   */
+  fun openNativeSession(
+    owner: String,
+    expectedWireRevision: String,
+    executor: java.util.concurrent.Executor,
+    onWake: () -> Unit,
+    completion: (Result<NativeSessionOwner>) -> Unit
+  ) {
+    val queue = NativeSessionQueue(executor, log)
+    // The native queue already serializes admission. Run the existing session
+    // controls inline on its worker to avoid double dispatch.
+    val sessions = RustCoreSessions(core, this, Runnable::run, {}, { null }, java.security.SecureRandom(), log)
+    queue.dispatch { sessions.openNativeSession(owner, expectedWireRevision, queue, onWake, completion) }
+  }
+
   fun route(sessionId: Long, onWake: (Long) -> Unit) {
     routes[sessionId] = onWake
   }

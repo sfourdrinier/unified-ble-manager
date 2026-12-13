@@ -20,6 +20,10 @@ use ubm_core::ordered_notifications::{
     Record, RejectedLoss, SourceGeneration, SourceRejection, Terminal,
 };
 
+// One row revision per producer, independent of the immutable declaration
+// and the start/stop control receipts. V3 adds optional native value timing.
+const RECORDING_ROW_VERSION: u8 = 3;
+
 /// Stable identity for one live producer. The host must generate a fresh,
 /// collision-resistant incarnation for each new producer and retain it for retries.
 #[derive(Clone)]
@@ -104,7 +108,20 @@ pub struct OrderedRecordingDeclaration {
     reason = "The persisted recording error retains source and storage cleanup evidence; boxing would change these established validation results."
 )]
 impl OrderedRecordingDeclaration {
-    fn validate(&self) -> Result<(), RecordingError> {
+    pub(crate) fn claims(&self, collection: u64) -> Vec<OrderedClaimRequest> {
+        self.members
+            .iter()
+            .map(|member| OrderedClaimRequest {
+                member_id: member.member_id,
+                selector: member.selector.clone(),
+                consumer: format!("ordered-{}-{}", collection, member.member_id),
+                delivery: member.delivery,
+                preference: member.preference,
+            })
+            .collect()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), RecordingError> {
         let mut ids = std::collections::HashSet::new();
         let mut public_ids = std::collections::HashSet::new();
         if self.peer_id.is_empty()
@@ -456,17 +473,7 @@ impl<B: RadioBoundary> OrderedRecording<B> {
             .declaration
             .clone()
             .ok_or(RecordingError::InvalidIdentity)?;
-        let requests = declaration
-            .members
-            .iter()
-            .map(|member| OrderedClaimRequest {
-                member_id: member.member_id,
-                selector: member.selector.clone(),
-                consumer: format!("ordered-{}-{}", self.collection, member.member_id),
-                delivery: member.delivery,
-                preference: member.preference,
-            })
-            .collect();
+        let requests = declaration.claims(self.collection);
         Ok(RecordingOpen {
             connection_generation: declaration.connection_generation,
             database_generation: declaration.database_generation,
@@ -1468,7 +1475,7 @@ impl<B: RadioBoundary> OrderedRecording<B> {
                     .as_ref()
                     .map(|error| try_v2_failure(error).ok_or(RecordingError::InvalidDelivery))
                     .transpose()?;
-                let metadata = json!({"kind":"ordered","version":2,"recordingId":self.recording_id,"peerId":self.peer,"collectionId":self.collection.to_string(),"sourceGeneration":null,"deliveryId":null});
+                let metadata = json!({"kind":"ordered","version":RECORDING_ROW_VERSION,"recordingId":self.recording_id,"peerId":self.peer,"collectionId":self.collection.to_string(),"sourceGeneration":null,"deliveryId":null});
                 let record = json!({"kind":"setup-terminal","sourceCreated":false,"tailUncertain":false,"failure":evidence,"setupFailure":setup,"fenceFailure":fence,"members":members});
                 if serde_json::to_vec(&record).map_or(true, |bytes| bytes.len() > 1_048_576) {
                     return Err(RecordingError::InvalidDelivery);
@@ -1727,7 +1734,7 @@ where
     F: FnOnce(u64) -> Fut,
     Fut: std::future::Future<Output = Result<(), DesktopError>>,
 {
-    commit_then_ack_version(journal, identity, delivery, 2, ack).await
+    commit_then_ack_version(journal, identity, delivery, RECORDING_ROW_VERSION, ack).await
 }
 
 #[expect(
@@ -2047,20 +2054,22 @@ fn reason_is_readable(value: &EndReason, version: u8) -> bool {
 }
 
 fn encode_poll_version(poll: &Poll, version: u8) -> Option<Value> {
-    if version != 1 && version != 2 {
-        return None;
-    }
+    let failure_version = match version {
+        1 => 1,
+        2 | 3 => 2,
+        _ => return None,
+    };
     match poll {
         Poll::Record(Record::FailureObservation {
             failure: Some(failure),
             ..
-        }) if !failure_is_readable(failure, version) => return None,
+        }) if !failure_is_readable(failure, failure_version) => return None,
         Poll::Terminal(terminal)
-            if !reason_is_readable(&terminal.reason, version)
+            if !reason_is_readable(&terminal.reason, failure_version)
                 || terminal
                     .secondary_failure
                     .as_ref()
-                    .is_some_and(|failure| !failure_is_readable(failure, version)) =>
+                    .is_some_and(|failure| !failure_is_readable(failure, failure_version)) =>
         {
             return None;
         }
@@ -2074,9 +2083,17 @@ fn encode_poll_version(poll: &Poll, version: u8) -> Option<Value> {
             value,
             delivery,
             provenance,
-        }) => Some(
-            json!({"kind":"value","ordinal":ordinal.to_string(),"member":member.to_string(),"membership":membership(*m),"bytes":value,"delivery":match delivery { ObservedDelivery::Notification=>"notification",ObservedDelivery::Indication=>"indication",ObservedDelivery::Unknown=>"unknown" },"provenance":provenance.as_str()}),
-        ),
+            receipt,
+        }) => {
+            let mut record = json!({"kind":"value","ordinal":ordinal.to_string(),"member":member.to_string(),"membership":membership(*m),"bytes":value,"delivery":match delivery { ObservedDelivery::Notification=>"notification",ObservedDelivery::Indication=>"indication",ObservedDelivery::Unknown=>"unknown" },"provenance":provenance.as_str()});
+            if let Some(receipt) = receipt {
+                if version < 3 || !receipt.is_valid() {
+                    return None;
+                }
+                record["receipt"] = crate::ordered_wire::notification_receipt(receipt);
+            }
+            Some(record)
+        }
         Poll::Record(Record::Marker { marker_id, ordinal }) => Some(
             json!({"kind":"marker","markerId":marker_id.to_string(),"ordinal":ordinal.to_string()}),
         ),
@@ -2095,7 +2112,7 @@ fn encode_poll_version(poll: &Poll, version: u8) -> Option<Value> {
             rejected_loss,
             tail_uncertain,
         }) => {
-            if version != 2
+            if failure_version != 2
                 || (observed_failure.is_none()
                     && source_rejection.is_none()
                     && source_failure_member.is_none()
@@ -2109,7 +2126,7 @@ fn encode_poll_version(poll: &Poll, version: u8) -> Option<Value> {
             )
         }
         Poll::Record(Record::FailureObservationsOmitted { count }) => {
-            if version != 2 || *count == Some(0) {
+            if failure_version != 2 || *count == Some(0) {
                 return None;
             }
             Some(
@@ -2253,7 +2270,7 @@ mod tests {
         );
     }
     use super::*;
-    use ubm_core::central::NotificationProvenance;
+    use ubm_core::central::{NotificationProvenance, NotificationReceipt};
 
     fn encode_poll(poll: &Poll) -> Option<Value> {
         encode_poll_version(poll, 1)
@@ -2346,7 +2363,7 @@ mod tests {
             Value::Null
         );
         assert!(encode_poll_version(&unknown, 1).is_none());
-        assert!(encode_poll_version(&unknown, 3).is_none());
+        assert!(encode_poll_version(&unknown, 4).is_none());
     }
 
     #[test]
@@ -2495,6 +2512,52 @@ mod tests {
         else {
             return;
         };
+        let receipt = NotificationReceipt {
+            received_at_utc_ms: 1_760_123_456_789.0,
+            received_at_monotonic_ms: 123_456.789_012_345_67,
+            clock_id: "callback-π".into(),
+        };
+        // Reopen only after the writer exits so the process-wide SQLite
+        // connection cache cannot satisfy the prepared-prefix replay.
+        const WRITER: &str = "UBM_ORDERED_RECEIPT_WRITER";
+        if std::env::var_os(WRITER).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(WRITER, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let registry = JournalRegistry::default();
+            registry.configure_directory(&directory).unwrap();
+            let journal = registry.get("recording").unwrap();
+            assert_eq!(
+                journal.status().unwrap()["orderedOwner"]["state"],
+                "interrupted"
+            );
+            let page = journal.prepare(1, 4096).unwrap();
+            let row = &page["records"][0];
+            assert_eq!(row["metadata"]["version"], 3);
+            assert_eq!(row["record"]["bytes"], json!([0, 255]));
+            assert_eq!(
+                row["record"]["receipt"],
+                json!({
+                    "receivedAtUtcMs":receipt.received_at_utc_ms,
+                    "receivedAtMonotonicMs":receipt.received_at_monotonic_ms,
+                    "clockId":receipt.clock_id,
+                    "origin":"native",
+                })
+            );
+            let bytes = u32::try_from(serde_json::to_vec(row).unwrap().len()).unwrap();
+            assert_eq!(page["bytes"], bytes);
+            assert!(journal.prepare(1, bytes - 1).is_err());
+            assert_eq!(journal.prepare(1, bytes).unwrap(), page);
+            journal
+                .acknowledge(page["token"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(journal.status().unwrap()["records"], 0);
+            crate::central::recording_fixture::complete_fixture_process(&directory);
+            return;
+        }
         let path = directory.join("recording.sqlite");
         let journal = Arc::new(
             ContinuationJournal::open(
@@ -2519,17 +2582,37 @@ mod tests {
         journal
             .bind_ordered_generation("incarnation", "counter", &u64::MAX.to_string())
             .unwrap();
-        let delivery = OrderedDelivery {
+        let timed = |receipt| OrderedDelivery {
             delivery_id: Some(1),
-            poll: Poll::Record(Record::Loss {
-                scope: LossScope::Group,
-                unit: LossUnit::Values,
-                count: Some(2),
-                bytes: None,
+            poll: Poll::Record(Record::Value {
+                ordinal: 1,
+                member: 1,
+                membership: Membership {
+                    member: 1,
+                    epoch: 1,
+                },
+                value: vec![0, 255],
+                delivery: ObservedDelivery::Notification,
+                provenance: NotificationProvenance::Notification,
+                receipt: Some(receipt),
             }),
         };
+        let delivery = timed(receipt.clone());
         let calls_storage = AtomicUsize::new(0);
         let calls = &calls_storage;
+        for version in [1, 2] {
+            assert!(encode_poll_version(&delivery.poll, version).is_none());
+        }
+        let invalid = timed(NotificationReceipt {
+            received_at_monotonic_ms: f64::NAN,
+            ..receipt.clone()
+        });
+        let rejected = commit_then_ack(&journal, &identity, &invalid, |_| async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert!(matches!(rejected, Err(RecordingError::InvalidDelivery)));
         let unsafe_delivery = OrderedDelivery {
             delivery_id: Some(1),
             poll: Poll::Terminal(Terminal {
@@ -2629,6 +2712,7 @@ mod tests {
                 value: vec![255; 65536],
                 delivery: ObservedDelivery::Unknown,
                 provenance: NotificationProvenance::Unknown,
+                receipt: None,
             }),
         };
         let rejected = commit_then_ack(&journal, &identity, &oversized, |_| async {
@@ -2651,6 +2735,18 @@ mod tests {
         .await;
         assert!(matches!(first, Err(RecordingError::Source(_))));
         assert_eq!(journal.status().unwrap()["records"], 1);
+        let retimed = timed(NotificationReceipt {
+            received_at_monotonic_ms: receipt.received_at_monotonic_ms.next_up(),
+            ..receipt
+        });
+        let conflict = commit_then_ack(&journal, &identity, &retimed, |_| async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert!(
+            matches!(conflict, Err(RecordingError::Storage(error)) if error.kind == "storage.identity-conflict")
+        );
         commit_then_ack(&journal, &identity, &delivery, |id| async move {
             assert_eq!(id, 1);
             calls.fetch_add(1, Ordering::SeqCst);
@@ -2674,8 +2770,7 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(journal.status().unwrap()["records"], 1);
-        drop(journal);
-        crate::central::recording_fixture::complete_fixture_process(&directory);
+        journal.prepare(1, 4096).unwrap();
     }
 
     #[tokio::test]
@@ -2729,6 +2824,7 @@ mod tests {
                 value: vec![0, 255],
                 delivery: ObservedDelivery::Notification,
                 provenance: NotificationProvenance::Notification,
+                receipt: None,
             }),
             Poll::Record(Record::Marker {
                 marker_id: u64::MAX,
@@ -2802,7 +2898,7 @@ mod tests {
                 delivery_id: Some(index as u64 + 1),
                 poll,
             };
-            commit_then_ack_version(&journal, &identity, &delivery, 2, |_| async { Ok(()) })
+            commit_then_ack(&journal, &identity, &delivery, |_| async { Ok(()) })
                 .await
                 .unwrap();
         }
@@ -2825,16 +2921,15 @@ mod tests {
         );
         assert_eq!(entries[0]["record"]["membership"]["epoch"], "8");
         assert_eq!(entries[0]["record"]["bytes"], json!([0, 255]));
+        assert!(entries[0]["record"].get("receipt").is_none());
         assert_eq!(entries[1]["record"]["markerId"], u64::MAX.to_string());
         assert!(entries[2]["record"]["count"].is_null());
         assert!(
             entries
                 .iter()
-                .all(|entry| entry["metadata"]["version"] == 2),
+                .all(|entry| entry["metadata"]["version"] == 3),
             "one producer must use one format version throughout a batch"
         );
-        assert_eq!(entries[3]["metadata"]["version"], 2);
-        assert_eq!(entries[4]["metadata"]["version"], 2);
         assert_ne!(
             entries[3]["metadata"]["deliveryId"],
             entries[4]["metadata"]["deliveryId"]
@@ -2850,7 +2945,6 @@ mod tests {
         );
         assert_eq!(entries[3]["record"]["sourceFailureMember"]["epoch"], "8");
         assert_eq!(entries[3]["record"]["rejectedLoss"]["bytes"], "4");
-        assert_eq!(entries[5]["metadata"]["version"], 2);
         assert_eq!(entries[5]["record"]["count"], "2");
         assert_eq!(entries[6]["record"]["tailUncertain"], true);
         assert_eq!(
@@ -2873,8 +2967,11 @@ mod tests {
             value: vec![0, 255],
             delivery: ObservedDelivery::Unknown,
             provenance: NotificationProvenance::ReadOrNotification,
+            receipt: None,
         });
         let encoded = encode_poll(&value).unwrap();
+        assert!(encoded.get("receipt").is_none());
+        assert_eq!(encode_poll_version(&value, 2).unwrap(), encoded);
         assert_eq!(encoded["ordinal"], u64::MAX.to_string());
         assert_eq!(encoded["membership"]["epoch"], u64::MAX.to_string());
         assert_eq!(encoded["bytes"], json!([0, 255]));

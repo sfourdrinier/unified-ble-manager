@@ -28,8 +28,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import androidx.core.content.IntentCompat
 import com.sfourdrinier.unifiedblemanager.protocol.UnifiedBleProtocolAndroidDispatcher
+import com.ubm.core.MobileCoreBridge.NotificationReceipt
 import java.lang.reflect.InvocationTargetException
 import java.util.ArrayDeque
 import java.util.Locale
@@ -268,9 +270,9 @@ internal class OwnedAndroidSubscriptionOwnership<K>(
     matching(deviceKey, generation, key)?.active == false
 
   /** Ownership check and staging are one FIFO operation. */
-  fun offer(deviceKey: String, generation: Long, key: K, value: ByteArray): Boolean {
+  fun offer(deviceKey: String, generation: Long, key: K, value: ByteArray, receipt: NotificationReceipt): Boolean {
     val registration = matching(deviceKey, generation, key) ?: return false
-    return registration.fifo.offer(registration.claim, generation, value)
+    return registration.fifo.offer(registration.claim, generation, value, receipt)
   }
 
   private fun matching(deviceKey: String, generation: Long, key: K): Registration? =
@@ -593,6 +595,14 @@ internal data class OwnedAndroidProtocolAdvertisement(
   val captureTimestampMs: Long?
 )
 
+/** elapsedRealtime includes suspend. A fresh process starts a new comparison scope. */
+internal object AndroidNotificationClock : () -> NotificationReceipt {
+  private val clockId = UUID.randomUUID().toString()
+  override fun invoke() = NotificationReceipt(
+    System.currentTimeMillis().toDouble(), SystemClock.elapsedRealtimeNanos() / 1_000_000.0, clockId
+  )
+}
+
 /**
  * Pure Android BluetoothGatt radio core — no RxAndroidBle / RxJava.
  * Protocol-owned GATT operations used by [UnifiedBleProtocolAndroidDispatcher].
@@ -610,7 +620,8 @@ class OwnedAndroidGattRadio private constructor(
   private val securitySdkInt: Int,
   private val securityFullSdkInt: Int,
   private val scanSdkInt: Int,
-  private val peerLifecycleCapacity: Int
+  private val peerLifecycleCapacity: Int,
+  private val captureReceipt: () -> NotificationReceipt = AndroidNotificationClock
 ) {
   constructor(context: Context) : this(context, DEFAULT_PEER_LIFECYCLE_CAPACITY)
 
@@ -633,8 +644,9 @@ class OwnedAndroidGattRadio private constructor(
     securitySdkInt: Int = Build.VERSION.SDK_INT,
     securityFullSdkInt: Int = if (Build.VERSION.SDK_INT >= 36) Build.VERSION.SDK_INT_FULL else 0,
     scanSdkInt: Int = Build.VERSION.SDK_INT,
-    peerLifecycleCapacity: Int = DEFAULT_PEER_LIFECYCLE_CAPACITY
-  ) : this(context, null, post, scheduleDelayed, securitySdkInt, securityFullSdkInt, scanSdkInt, peerLifecycleCapacity)
+    peerLifecycleCapacity: Int = DEFAULT_PEER_LIFECYCLE_CAPACITY,
+    captureReceipt: () -> NotificationReceipt = AndroidNotificationClock
+  ) : this(context, null, post, scheduleDelayed, securitySdkInt, securityFullSdkInt, scanSdkInt, peerLifecycleCapacity, captureReceipt)
 
   init { require(peerLifecycleCapacity > 0) { "peer lifecycle capacity must be positive" } }
 
@@ -5900,7 +5912,8 @@ class OwnedAndroidGattRadio private constructor(
   private fun deliverNotification(
     gatt: BluetoothGatt,
     characteristic: BluetoothGattCharacteristic,
-    value: ByteArray
+    value: ByteArray,
+    receipt: NotificationReceipt
   ) {
     if (!isCurrentGattCallback(gatt)) return
     val deviceKeyUpper = gatt.device.address.uppercase()
@@ -5909,7 +5922,7 @@ class OwnedAndroidGattRadio private constructor(
       val pinned = admissionGates[gatt]
       if (pinned?.graphPermit != null) {
         val owned = value.copyOf()
-        enqueueAdmission(pinned, owned.size, false) { deliverNotification(gatt, characteristic, owned) }
+        enqueueAdmission(pinned, owned.size, false) { deliverNotification(gatt, characteristic, owned, receipt) }
         return@synchronized false
       }
       var startDrain = false
@@ -5928,7 +5941,7 @@ class OwnedAndroidGattRadio private constructor(
         if (admission != null && lease == null) {
           OwnedAndroidLog.e("ordered notification rejected after owner retirement")
         } else try {
-          source.admit(characteristic, ownedValue) { wake ->
+          source.admit(characteristic, ownedValue, receipt) { wake ->
             enqueueAdmission(gate, 0, true, wake = true) {
               try { wake() } catch (error: Throwable) { reportOrderedWakeFailure("orderedSource.valueWake", error) }
             }
@@ -5939,7 +5952,7 @@ class OwnedAndroidGattRadio private constructor(
       }
       enqueueAdmission(gate, ownedValue.size, false) {
         if (isCurrentGatt(gatt.device.address.uppercase(), gatt, gattGeneration)) {
-          activeNativeSubscriptionOwnership.offer(deviceKeyUpper, gattGeneration, characteristic, ownedValue)
+          activeNativeSubscriptionOwnership.offer(deviceKeyUpper, gattGeneration, characteristic, ownedValue, receipt)
         }
       }
       startDrain
@@ -6396,9 +6409,10 @@ class OwnedAndroidGattRadio private constructor(
       gatt: BluetoothGatt,
       characteristic: BluetoothGattCharacteristic
     ) {
+      val receipt = captureReceipt()
       @Suppress("DEPRECATION")
       val raw = characteristic.value ?: return
-      deliverNotification(gatt, characteristic, raw)
+      deliverNotification(gatt, characteristic, raw, receipt)
     }
 
     override fun onCharacteristicChanged(
@@ -6406,7 +6420,7 @@ class OwnedAndroidGattRadio private constructor(
       characteristic: BluetoothGattCharacteristic,
       value: ByteArray
     ) {
-      deliverNotification(gatt, characteristic, value)
+      deliverNotification(gatt, characteristic, value, captureReceipt())
     }
 
     override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {

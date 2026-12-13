@@ -275,6 +275,12 @@ impl DispatchRadio {
 // future is `Send`, so the combined future is too.
 
 impl RadioBoundary for DispatchRadio {
+    fn native_consumer_supported(&self) -> bool {
+        match self {
+            Self::Radio(radio) => radio.native_consumer_supported(),
+            Self::Synthetic(radio) => radio.native_consumer_supported(),
+        }
+    }
     fn ordered_marker_write_supported(&self) -> bool {
         match self {
             Self::Radio(radio) => radio.ordered_marker_write_supported(),

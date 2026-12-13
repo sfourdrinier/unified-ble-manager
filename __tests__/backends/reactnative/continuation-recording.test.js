@@ -481,7 +481,7 @@ test('ordered prepare validates versioned rows and shares the explicit reader cu
   await controller.acknowledge('h10', batch.token)
   expect(access.acknowledge).toHaveBeenCalledWith('h10', 'h10:1')
   for (const badMetadata of [
-    { ...metadata, version: 3 },
+    { ...metadata, version: 4 },
     { ...metadata, recordingId: 'other' },
     { ...metadata, deliveryId: null }
   ]) {
@@ -534,6 +534,46 @@ test('ordered prepare preserves no-source setup failure evidence without a fabri
   expect(result.records[0].metadata.sourceGeneration).toBeNull()
   expect(result.records[0].record.failure).toEqual(failure)
   expect(result.records[0].record.members[0].acquisition).toBe('not-started')
+})
+
+test('native ordered v3 replay keeps the original receipt and serialized float size across prepares', async () => {
+  const receipt = { receivedAtUtcMs: -0.5, receivedAtMonotonicMs: 42, clockId: 'native-é', origin: 'native' }
+  const row = {
+    ordinal: 1,
+    metadata: {
+      kind: 'ordered',
+      version: 3,
+      recordingId: 'h10',
+      peerId: 'peer',
+      collectionId: '1',
+      sourceGeneration: { kind: 'counter', value: '4' },
+      deliveryId: '1'
+    },
+    record: {
+      kind: 'value',
+      ordinal: '18446744073709551615',
+      member: '0',
+      membership: { member: '4', epoch: '3' },
+      bytes: [7],
+      delivery: 'unknown',
+      provenance: 'read-or-notification',
+      receipt
+    }
+  }
+  const raw = JSON.stringify(row).replace('"receivedAtMonotonicMs":42', '"receivedAtMonotonicMs":42.0')
+  const bytes = Buffer.byteLength(raw)
+  const access = {
+    prepare: async () => `{"ok":true,"value":{"token":"h10:1","records":[${raw}],"bytes":${bytes},"more":false}}`,
+    acknowledge: jest.fn()
+  }
+  const controller = createNativeContinuationRecordingController(access, 'ubm-mobile')
+  const limits = { maxItems: 1, maxBytes: bytes }
+  const prepared = await controller.prepareOrdered('h10', limits)
+  expect(prepared.bytes).toBe(bytes)
+  expect(prepared.records[0].record).toEqual({ ...row.record, bytes: Uint8Array.of(7) })
+  expect(Object.isFrozen(prepared.records[0].record.receipt)).toBe(true)
+  expect(await controller.prepareOrdered('h10', limits)).toEqual(prepared)
+  expect(access.acknowledge).not.toHaveBeenCalled()
 })
 
 test('native ordered prepare decodes raw envelope and retains exact recorded byte count', async () => {

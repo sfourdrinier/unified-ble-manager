@@ -1,3 +1,4 @@
+// bindings/jni/java/com/ubm/core/TestBindingRoute.java
 package com.ubm.core;
 
 import java.lang.ref.WeakReference;
@@ -130,6 +131,53 @@ public final class TestBindingRoute {
         check(reply != null && reply.contains("\"ok\":true"), "tagged " + op + " succeeds: " + reply);
         return reply;
     }
+    static class QuiescentRadio extends Radio {
+        // A v4 retirement owner is negotiated independently from the v3 admission slots.
+        final String retirementOwner = java.util.UUID.randomUUID().toString();
+        @Override public String orderedAdmissionOwner(int version) {
+            return version == 4 ? retirementOwner : super.orderedAdmissionOwner(version);
+        }
+        @Override public void ownerFence(long request, String owner, String retirement) {
+            check(owner.equals(retirementOwner), "fence must use the exact v4 owner");
+            MobileCoreBridge.OwnerRetirementResult receipt = new MobileCoreBridge.OwnerRetirementResult();
+            receipt.ownerIncarnation = owner; receipt.retirementId = retirement; receipt.state = "quiescent";
+            MobileCoreBridge.nativeCompleteOwnerRetirementForBinding(binding, request, receipt);
+        }
+        @Override public void close(long request) {
+            check(MobileCoreBridge.nativeCompleteClosedForBinding(binding, request, new String[0], new String[0], new long[0],
+                new String[0], new long[0], new String[0]) == MobileCoreBridge.STATUS_ACCEPTED, "confirmed tagged close");
+        }
+    }
+    static void nativeSessionOwner() throws Exception {
+        Radio radio = new QuiescentRadio();
+        long binding = MobileCoreBridge.nativeInstallHostForBinding(1, radio, ignored -> {}, "android", "native-owner", "adapter");
+        long bridge = session(binding);
+        String opened = MobileCoreBridge.nativeOpenConsumerSessionForBinding(binding, "native", "ubm-mobile-wire/3");
+        long nativeId = Long.parseLong(opened.replaceAll(".*\\\"sessionId\\\":(\\d+).*", "$1"));
+        check(bridge != nativeId, "owners have distinct leases");
+        invoke(binding, nativeId, "background.acquire", "{\"kind\":\"connected-device\",\"reason\":\"native intake\"}");
+        invoke(binding, bridge, "session.dispose", "{}");
+        check(MobileCoreBridge.nativeReleaseBackgroundScopeForBinding(binding, "jvm-binding").contains("\"state\":\"released\"")
+              && radio.releases == 0, "bridge teardown must not release native-service lease");
+        BlockingQueue<String> result = new ArrayBlockingQueue<>(1);
+        String query = "{\"version\":1,\"action\":\"capabilities\"}";
+        MobileCoreBridge.nativeConsumerForBinding(binding, nativeId, query, result::add);
+        String capabilities = result.poll(5, TimeUnit.SECONDS);
+        check(capabilities != null && capabilities.contains("\"ok\":true") && capabilities.contains("\"ordered\":true")
+              && capabilities.contains("\"acknowledgement\":[\"delivered\",\"durable\"]"), "native consumer must survive module teardown: " + capabilities);
+        check(invoke(binding, nativeId, "session.dispose", "{}").contains("release-failed")
+              && radio.releases == 1, "failed native-service release must be reported");
+        check(invoke(binding, nativeId, "session.dispose", "{}").contains("\"state\":\"released\"")
+              && radio.releases == 2, "native owner retries its exact failed service lease");
+        try {
+            MobileCoreBridge.nativeConsumerForBinding(binding, nativeId, query, result::add);
+            throw new AssertionError("closed native session still admitted work");
+        } catch (MobileCoreBridge.MobileCoreException expected) {
+            check(expected.getMessage().startsWith("lifecycle.destroyed|"), "closed native session fenced");
+        }
+        String shutdown = MobileCoreBridge.nativeShutdownHostForBinding(binding);
+        check(shutdown.contains("\"state\":\"released\""), "native owner fully cleaned: " + shutdown);
+    }
     static long session(long binding) {
         String open = MobileCoreBridge.nativeOpenSessionForBinding(binding, "rn", "ubm-mobile-wire/3", "jvm-binding");
         return Long.parseLong(open.replaceAll(".*\\\"sessionId\\\":(\\d+).*", "$1"));
@@ -183,6 +231,7 @@ public final class TestBindingRoute {
         check(MobileCoreBridge.nativeWireRevision().equals("ubm-mobile-wire/3"), "v3 ABI changed");
         check(MobileCoreBridge.nativeCompleteUnitForBinding(999, 1) == MobileCoreBridge.STATUS_NO_HOST, "unknown binding");
         unknownCallbacks();
+        nativeSessionOwner();
         Radio unsupported = new Radio();
         String[] installingStopAnswer = {null};
         Radio installingStop = new Radio() {
@@ -203,17 +252,17 @@ public final class TestBindingRoute {
             throw new AssertionError("unsupported route version installed");
         } catch (MobileCoreBridge.MobileCoreException expected) { }
         check(unsupported.binding == 0, "unsupported version rejected before adapter callback");
-        Radio mismatched = new Radio() {
+        Radio malformed = new Radio() {
             @Override public String orderedAdmissionOwner(int version) {
-                return version == 4 ? "00000000-0000-4000-8000-000000000001" : super.orderedAdmissionOwner(version);
+                return version == 4 ? "malformed" : super.orderedAdmissionOwner(version);
             }
         };
         try {
-            MobileCoreBridge.nativeInstallHostForBinding(1, mismatched, id -> {}, "android", "mismatch", "adapter");
-            throw new AssertionError("mismatched owner installed");
+            MobileCoreBridge.nativeInstallHostForBinding(1, malformed, id -> {}, "android", "malformed", "adapter");
+            throw new AssertionError("malformed retirement owner installed");
         } catch (MobileCoreBridge.MobileCoreException expected) { }
-        check(mismatched.binding == 0 && MobileCoreBridge.nativeFindRetainedBinding(mismatched) == 0,
-            "mismatched identities are refused before route disclosure");
+        check(malformed.binding == 0 && MobileCoreBridge.nativeFindRetainedBinding(malformed) == 0,
+            "malformed retirement identity refused before route disclosure");
         boolean[] admissionNegotiated = {false};
         boolean[] negotiatedBeforeRoute = {false};
         Radio refused = new Radio() {
@@ -236,14 +285,8 @@ public final class TestBindingRoute {
         check(refusedToken > 0 && refused.binding == 0, "unreturned install token discoverable by exact adapter");
         check(MobileCoreBridge.nativeCompleteUnitForBinding(refusedToken, 1) == MobileCoreBridge.STATUS_NO_HOST, "failed installation leaves no route");
         System.out.println("checking failed installation retirement");
-        Radio throwing = new Radio() {
-            @Override public String orderedAdmissionOwner(int version) { return super.orderedAdmissionOwner(version == 4 ? 3 : version); }
+        Radio throwing = new QuiescentRadio() {
             @Override public boolean acceptBindingRoute(int version, long token) { throw new IllegalStateException("refused before saving token"); }
-            @Override public void ownerFence(long request, String owner, String retirement) {
-                MobileCoreBridge.OwnerRetirementResult receipt = new MobileCoreBridge.OwnerRetirementResult();
-                receipt.ownerIncarnation = owner; receipt.retirementId = retirement; receipt.state = "quiescent";
-                MobileCoreBridge.nativeCompleteOwnerRetirementForBinding(binding, request, receipt);
-            }
         };
         try { MobileCoreBridge.nativeInstallHostForBinding(1, throwing, id -> {}, "android", "throwing", "adapter"); throw new AssertionError("throwing install succeeded"); }
         catch (RuntimeException expected) { }

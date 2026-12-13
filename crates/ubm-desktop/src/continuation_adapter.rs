@@ -1058,7 +1058,7 @@ fn value_record_with_receipt(
     receipt: ubm_core::central::NotificationReceipt,
 ) -> Value {
     json!({"t":"value", "consumer":consumer, "valueB64":encode_base64(bytes), "delivery":delivery,
-        "receipt": {"receivedAtUtcMs":receipt.received_at_utc_ms, "receivedAtMonotonicMs":receipt.received_at_monotonic_ms, "clockId":receipt.clock_id, "origin":"native"}})
+        "receipt": crate::ordered_wire::notification_receipt(&receipt)})
 }
 
 fn value_record_with_provenance(

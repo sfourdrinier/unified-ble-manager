@@ -4,8 +4,13 @@ package com.sfourdrinier.unifiedblemanager.rustcore
 
 import com.sfourdrinier.unifiedblemanager.presence.PresenceRestoredPeer
 import com.sfourdrinier.unifiedblemanager.radio.GattConnectAttempt
+import com.sfourdrinier.unifiedblemanager.radio.testNotificationReceipt
 import com.ubm.core.MobileCoreBridge
 import java.util.concurrent.Executor
+import org.junit.Assert.assertEquals
+
+internal fun RadioPortEvents.onNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray) =
+  onNotification(instance, epoch, value, testNotificationReceipt)
 
 /** Records every call the adapter/session layer makes into Rust, in order. */
 class FakeCore : MobileCorePort {
@@ -181,7 +186,7 @@ class FakeCore : MobileCorePort {
     return ingress("link:$peerId:$connected:$status")
   }
   override fun ingestServicesChanged(peerId: String) = ingress("services-changed:$peerId")
-  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray) =
+  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt) =
     ingress("value:${instance.peerId}:${instance.characteristicUuid}#${instance.characteristicOccurrence}:$epoch:${value.toList()}")
 
   override fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure) =
@@ -374,3 +379,33 @@ class QueuedExecutor : Executor {
 }
 
 val DirectExecutor = Executor { it.run() }
+
+internal class CapturedSessionReply : RustCoreSessions.Reply {
+  val resolved = mutableListOf<String?>()
+  val rejected = mutableListOf<RustCoreRejection>()
+  override fun resolve(value: String?) {
+    resolved.add(value)
+  }
+
+  override fun reject(rejection: RustCoreRejection) {
+    rejected.add(rejection)
+  }
+
+  fun single(): String? {
+    assertEquals("rejections: ${rejected.map { it.toJson() }}", 0, rejected.size)
+    assertEquals(1, resolved.size)
+    return resolved[0]
+  }
+
+  fun rejection(): RustCoreRejection {
+    assertEquals(0, resolved.size)
+    assertEquals(1, rejected.size)
+    return rejected[0]
+  }
+}
+
+internal fun unusedRadioHost(): MobileCoreBridge.RadioHost =
+  java.lang.reflect.Proxy.newProxyInstance(
+    MobileCoreBridge.RadioHost::class.java.classLoader,
+    arrayOf(MobileCoreBridge.RadioHost::class.java)
+  ) { _, method, _ -> throw AssertionError("radio host must not be driven here: ${method.name}") } as MobileCoreBridge.RadioHost

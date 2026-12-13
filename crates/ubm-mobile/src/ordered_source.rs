@@ -1178,7 +1178,27 @@ impl ForeignRadio {
             generation: lease.source_generation.clone(),
             native_group: lease.native_group,
         };
-        self.ordered_barrier_one(source, consumer).await
+        // The source can end while we are requesting a barrier. Only
+        // final cleanup can use an acknowledged terminal as a stronger
+        // fence. Operational barriers still require their exact receipt.
+        let terminal_fence = || {
+            if consumer.terminal_acked() && !consumer.failed() {
+                lock(&self.shared.ordered_pending_barriers).remove(&source);
+                true
+            } else {
+                false
+            }
+        };
+        if terminal_fence() {
+            return Ok(());
+        }
+        match self
+            .ordered_barrier_one(source.clone(), Arc::clone(&consumer))
+            .await
+        {
+            Err(error) if error.operation() == "gatt.ordered.barrier" && terminal_fence() => Ok(()),
+            result => result,
+        }
     }
 
     pub(super) async fn ordered_release(

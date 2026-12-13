@@ -6,7 +6,7 @@ Use `unified-ble-manager/web` to run the public UBM manager directly in a browse
 
 The complete runnable TypeScript/Vite application is in [`example-web/`](../example-web/).
 
-This guide targets `5.2.6`; verify publication in the npm registry. Web Bluetooth support still depends on the browser, operating system, adapter, and peripheral. UBM reports those runtime boundaries; it does not fabricate a fallback backend.
+This guide targets `5.3.0`; verify publication in the npm registry. Web Bluetooth support still depends on the browser, operating system, adapter, and peripheral. UBM reports those runtime boundaries; it does not fabricate a fallback backend.
 
 ## Requirements
 
@@ -24,7 +24,7 @@ identity, diagnostics limits, and caller-supplied entropy for ephemeral IDs.
 ## Install and create the manager
 
 ```sh
-pnpm add unified-ble-manager@5.2.6
+pnpm add unified-ble-manager@5.3.0
 ```
 
 ```ts
@@ -73,8 +73,8 @@ rows remain readable and writable. Ordered platform metadata entries in Web
 start failures and v2 journal records retain their order and repeated keys.
 Web's ingress still reports its existing terminal and loss observations; it
 does not yet produce the full series of individual failure observations described
-in the ordered failure observations integration plan. Native producers and
-transports require their own version negotiation before they can emit v2.
+in the ordered failure observations integration plan. [Native recording revision 3](UNIFIED_SEMANTICS.md#ordered-notification-collections)
+is independent of Web storage. Web recordings omit native clock receipts.
 
 A sealed recording can be replayed and acknowledged with the controller, then
 cleared once durable release and cleanup evidence is present. A live recording

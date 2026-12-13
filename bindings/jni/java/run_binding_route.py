@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# bindings/jni/java/run_binding_route.py
 """Offline JVM test of the Android JNI facade and binding-scoped routes."""
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ for name, _ in callbacks:
 env = os.environ.copy()
 env['RUSTC_WRAPPER'] = ''
 env.setdefault('CARGO_TARGET_DIR', '/tmp/ubm-522-jni-route-target')
-subprocess.run(['cargo', 'rustc', '--offline', '--locked', '-p', 'ubm5_jni_echo', '--lib', '--', '--cfg', 'ubm_jni_roundtrip'], cwd=root, env=env, check=True)
+subprocess.run(['cargo', 'rustc', '--offline', '--locked', '-p', 'ubm5_jni_echo', '--features', 'jni-roundtrip', '--lib', '--', '--cfg', 'ubm_jni_roundtrip'], cwd=root, env=env, check=True)
 with tempfile.TemporaryDirectory(prefix='ubm-522-jvm-') as directory:
     directory = Path(directory)
     facade = root / 'android/src/main/java/com/ubm/core/MobileCoreBridge.java'

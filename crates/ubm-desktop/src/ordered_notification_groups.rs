@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ubm_core::central::NotificationProvenance;
+use ubm_core::central::{NotificationProvenance, NotificationReceipt};
 use ubm_core::ordered_notifications::{
     EndReason, Error as CollectionError, LossScope, LossUnit, Member, Membership, ObservedDelivery,
     OccurrenceLease, OrderedCollection, Phase, Poll, Record, RetainedRecord, SourceGeneration,
@@ -226,6 +226,7 @@ struct PendingValue {
     value: Vec<u8>,
     delivery: ObservedDelivery,
     provenance: NotificationProvenance,
+    receipt: Option<NotificationReceipt>,
     remaining: HashMap<u64, Option<OccurrenceLease>>,
     wake: std::sync::Arc<tokio::sync::Notify>,
 }
@@ -379,6 +380,10 @@ impl OrderedGroupRegistry {
     }
 
     /// Admit one native FIFO value without assigning a replacement ordinal.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keep source evidence with the admitted value across retries"
+    )]
     pub fn admit_value(
         &mut self,
         source: &SourceKey,
@@ -387,6 +392,7 @@ impl OrderedGroupRegistry {
         value: &[u8],
         delivery: ObservedDelivery,
         provenance: NotificationProvenance,
+        receipt: Option<NotificationReceipt>,
     ) -> Result<usize, RegistryError> {
         if self.pending_losses.contains_key(source) || self.pending_failures.contains_key(source) {
             return Err(RegistryError::Collection(CollectionError::PendingCapacity));
@@ -397,6 +403,7 @@ impl OrderedGroupRegistry {
                 || pending.value != value
                 || pending.delivery != delivery
                 || pending.provenance != provenance
+                || pending.receipt != receipt
             {
                 return Err(RegistryError::Collection(CollectionError::PendingCapacity));
             }
@@ -427,6 +434,7 @@ impl OrderedGroupRegistry {
                 value,
                 delivery,
                 provenance,
+                receipt.clone(),
             ) {
                 Ok(()) => admitted += 1,
                 Err(CollectionError::PendingCapacity) => {
@@ -436,6 +444,7 @@ impl OrderedGroupRegistry {
                         value: value.to_vec(),
                         delivery,
                         provenance,
+                        receipt: receipt.clone(),
                     };
                     match entry
                         .owner
@@ -473,6 +482,7 @@ impl OrderedGroupRegistry {
                     value: value.to_vec(),
                     delivery,
                     provenance,
+                    receipt,
                     remaining,
                     wake: std::sync::Arc::new(tokio::sync::Notify::new()),
                 },
@@ -496,6 +506,7 @@ impl OrderedGroupRegistry {
                 value: pending.value.clone(),
                 delivery: pending.delivery,
                 provenance: pending.provenance,
+                receipt: pending.receipt.clone(),
             });
         if pending.remaining.is_empty() {
             return Ok(admitted);
@@ -1181,6 +1192,7 @@ mod tests {
                 &[42],
                 ObservedDelivery::Unknown,
                 NotificationProvenance::Unknown,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -1190,7 +1202,8 @@ mod tests {
                 2,
                 &[42],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Err(RegistryError::Collection(CollectionError::PendingCapacity)),
         );
@@ -1226,7 +1239,12 @@ mod tests {
                 .with_collection(id, |owner| owner.enable_result(10, Some(true)))
                 .unwrap();
         }
-        let send = |registry: &mut OrderedGroupRegistry| {
+        let stamp = NotificationReceipt {
+            received_at_utc_ms: 12.5,
+            received_at_monotonic_ms: 42.125,
+            clock_id: "ingress".into(),
+        };
+        let send = |registry: &mut OrderedGroupRegistry, receipt| {
             registry.admit_value(
                 &source,
                 shared.source,
@@ -1234,18 +1252,19 @@ mod tests {
                 &[1, 2],
                 ObservedDelivery::Unknown,
                 NotificationProvenance::Notification,
+                receipt,
             )
         };
         assert_eq!(
-            send(&mut registry),
+            send(&mut registry, Some(stamp.clone())),
             Err(RegistryError::Collection(CollectionError::PendingCapacity))
         );
         assert!(matches!(
             registry.poll(2).unwrap(),
-            Poll::Record(Record::Value { ordinal: 7, .. })
+            Poll::Record(Record::Value { ordinal: 7, receipt: Some(r), .. }) if r == stamp
         ));
         assert_eq!(
-            send(&mut registry),
+            send(&mut registry, Some(stamp.clone())),
             Err(RegistryError::Collection(CollectionError::PendingCapacity))
         );
         assert!(matches!(registry.poll(2).unwrap(), Poll::Empty));
@@ -1263,9 +1282,14 @@ mod tests {
                 owner.increase_byte_capacity(&source.generation, 1, 8)
             })
             .unwrap();
-        send(&mut registry).unwrap();
+        // A replay with changed evidence cannot claim the blocked recipient's slot.
+        assert_eq!(
+            send(&mut registry, None),
+            Err(RegistryError::Collection(CollectionError::PendingCapacity))
+        );
+        send(&mut registry, Some(stamp.clone())).unwrap();
         assert!(
-            matches!(registry.poll(1).unwrap(), Poll::Record(Record::Value { ordinal: 7, value, .. }) if value == [1, 2])
+            matches!(registry.poll(1).unwrap(), Poll::Record(Record::Value { ordinal: 7, value, receipt: Some(r), .. }) if value == [1, 2] && r == stamp)
         );
         assert!(matches!(registry.poll(2).unwrap(), Poll::Empty));
         assert!(matches!(registry.poll(3).unwrap(), Poll::Empty));
@@ -1277,6 +1301,7 @@ mod tests {
                 &[1, 2],
                 ObservedDelivery::Unknown,
                 NotificationProvenance::Notification,
+                None,
             )
             .unwrap();
         for id in [1, 2, 3] {
@@ -1317,7 +1342,8 @@ mod tests {
                 4,
                 &[1, 2],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Err(RegistryError::Collection(CollectionError::PendingCapacity))
         );
@@ -1454,7 +1480,8 @@ mod tests {
                 1,
                 &[7],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Ok(1)
         );
@@ -1469,7 +1496,8 @@ mod tests {
                 2,
                 &[8],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Ok(1)
         );
@@ -1507,7 +1535,8 @@ mod tests {
                 7,
                 &[42],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Ok(1)
         );
@@ -1549,7 +1578,8 @@ mod tests {
                 1,
                 &[1],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Ok(1)
         );
@@ -1564,7 +1594,8 @@ mod tests {
                 2,
                 &[9],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Ok(0)
         );
@@ -1575,7 +1606,8 @@ mod tests {
                 3,
                 &[2],
                 ObservedDelivery::Unknown,
-                NotificationProvenance::Unknown
+                NotificationProvenance::Unknown,
+                None,
             ),
             Ok(1)
         );
@@ -1607,6 +1639,7 @@ mod tests {
                 &[1],
                 ObservedDelivery::Unknown,
                 NotificationProvenance::ReadOrNotification,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -1640,6 +1673,7 @@ mod tests {
                 &[2],
                 ObservedDelivery::Notification,
                 NotificationProvenance::Notification,
+                None,
             )
             .unwrap();
         assert!(
@@ -1696,7 +1730,8 @@ mod tests {
                     5,
                     &[3],
                     ObservedDelivery::Unknown,
-                    NotificationProvenance::Unknown
+                    NotificationProvenance::Unknown,
+                    None,
                 )
                 .unwrap(),
             0
@@ -1779,6 +1814,7 @@ mod tests {
                 &[7],
                 ObservedDelivery::Unknown,
                 NotificationProvenance::Unknown,
+                None,
             )
             .unwrap();
         for id in [1, 2] {

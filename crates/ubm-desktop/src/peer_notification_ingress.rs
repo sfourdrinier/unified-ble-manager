@@ -224,6 +224,24 @@ impl MemberBatch<'_> {
     }
 }
 
+/// The native clock has a single static monotonic origin in this linked
+/// backend. Its identity likewise survives pump, connection and manager churn.
+pub(crate) fn native_receipt(
+    captured: btleplug::api::NotificationReceipt,
+) -> ubm_core::central::NotificationReceipt {
+    static CLOCK_ID: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+    let seconds = match captured.utc.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs_f64(),
+        Err(before_epoch) => -before_epoch.duration().as_secs_f64(),
+    };
+    ubm_core::central::NotificationReceipt {
+        received_at_utc_ms: seconds * 1000.0,
+        received_at_monotonic_ms: captured.monotonic.as_secs_f64() * 1000.0,
+        clock_id: CLOCK_ID.clone(),
+    }
+}
+
 /// A source record resolved against the membership mapping that was installed
 /// before native admission. No per-characteristic queues are introduced.
 #[derive(Debug)]
@@ -232,8 +250,9 @@ pub(crate) enum MappedRecord {
         membership: Membership,
         ordinal: u64,
         target: ForwardTarget,
-        provenance: CallbackProvenance,
-        value: btleplug::api::ValueNotification,
+        provenance: ubm_core::central::NotificationProvenance,
+        value: Vec<u8>,
+        receipt: Option<ubm_core::central::NotificationReceipt>,
     },
     Loss {
         memberships: Vec<Membership>,
@@ -283,8 +302,17 @@ pub(crate) fn map_record(members: &Members, record: IngressRecord) -> Option<Map
             membership,
             ordinal,
             target: members.target(membership)?,
-            provenance,
-            value,
+            provenance: match provenance {
+                CallbackProvenance::Notification => {
+                    ubm_core::central::NotificationProvenance::Notification
+                }
+                CallbackProvenance::ReadOrNotification => {
+                    ubm_core::central::NotificationProvenance::ReadOrNotification
+                }
+                CallbackProvenance::Unknown => ubm_core::central::NotificationProvenance::Unknown,
+            },
+            value: value.value,
+            receipt: value.receipt.map(native_receipt),
         }),
         IngressRecord::Loss {
             skipped_records,
@@ -752,28 +780,19 @@ fn admit_to_collections(
             ordinal,
             provenance,
             value,
+            receipt,
             ..
-        } => {
-            let provenance = match provenance {
-                CallbackProvenance::Notification => {
-                    ubm_core::central::NotificationProvenance::Notification
-                }
-                CallbackProvenance::ReadOrNotification => {
-                    ubm_core::central::NotificationProvenance::ReadOrNotification
-                }
-                CallbackProvenance::Unknown => ubm_core::central::NotificationProvenance::Unknown,
-            };
-            registry
-                .admit_value(
-                    source,
-                    registry_membership(*membership),
-                    *ordinal,
-                    &value.value,
-                    ObservedDelivery::Unknown,
-                    provenance,
-                )
-                .map(|_| ())
-        }
+        } => registry
+            .admit_value(
+                source,
+                registry_membership(*membership),
+                *ordinal,
+                value,
+                ObservedDelivery::Unknown,
+                *provenance,
+                receipt.clone(),
+            )
+            .map(|_| ()),
         MappedRecord::Loss {
             memberships,
             skipped_records,
@@ -976,7 +995,7 @@ fn rejected_record(
 ) -> Option<ubm_core::ordered_notifications::SourceRejection> {
     use ubm_core::ordered_notifications::SourceRejection;
     match record {
-        MappedRecord::Value { value, .. } => u64::try_from(value.value.len())
+        MappedRecord::Value { value, .. } => u64::try_from(value.len())
             .ok()
             .map(|bytes| SourceRejection::Value { bytes }),
         MappedRecord::Loss {
@@ -1318,21 +1337,11 @@ pub(crate) async fn pump_group_with_failure_recovery<S: GroupSource>(
                 target,
                 provenance,
                 value,
+                receipt,
             } => {
-                let len = value.value.len() as u64;
+                let len = value.len() as u64;
                 let reserved = crate::btleplug_backend::ingress_try_reserve(&queued_bytes, len);
                 let event = if reserved {
-                    let provenance = match provenance {
-                        CallbackProvenance::Notification => {
-                            ubm_core::central::NotificationProvenance::Notification
-                        }
-                        CallbackProvenance::ReadOrNotification => {
-                            ubm_core::central::NotificationProvenance::ReadOrNotification
-                        }
-                        CallbackProvenance::Unknown => {
-                            ubm_core::central::NotificationProvenance::Unknown
-                        }
-                    };
                     RadioEvent::NotificationWithProvenance {
                         peer_id: target.peer_id,
                         service_uuid: target.service_uuid,
@@ -1340,7 +1349,8 @@ pub(crate) async fn pump_group_with_failure_recovery<S: GroupSource>(
                         characteristic_uuid: target.characteristic_uuid,
                         characteristic_occurrence: target.characteristic_occurrence,
                         epoch: target.epoch,
-                        value: value.value,
+                        value,
+                        receipt,
                         provenance,
                         source_generation: generation,
                         source_ordinal: ordinal,

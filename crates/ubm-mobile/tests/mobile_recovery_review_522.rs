@@ -426,6 +426,7 @@ async fn v2_distinct_native_ids_deliver_values_to_both_hosts() {
         radio.enqueue(
             group,
             OrderedRecord::Value {
+                receipt: None,
                 member: OrderedRegistration {
                     member_id: 0,
                     source_member: 11,

@@ -120,6 +120,27 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     weak var owner: NSObject?
     let ownerState: OwnerState
     let onWake: (String) -> Void
+
+    func owned(by token: NSObject) -> Bool {
+      owner === token && !ownerState.invalidated
+    }
+  }
+
+  /// A wake only signals work in Rust. Coalesce repeated hints while the
+  /// app drains, and isolate each native owner from the radio's caller.
+  fileprivate final class NativeToken: NSObject, @unchecked Sendable {
+    let queue = DispatchQueue(label: "com.ubm.native-session")
+    let wake: DispatchSourceUserDataAdd
+
+    // Admission state and all asynchronous callbacks stay on this
+    // owner's serial queue. Rust workers enqueue replies and return.
+    var pendingReplies = 0
+    var closing = false
+
+    override init() {
+      wake = DispatchSource.makeUserDataAddSource(queue: queue)
+      super.init()
+    }
   }
 
   private final class OwnerState {
@@ -280,7 +301,7 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     }
     lock.lock()
     let found = sessions[id]
-    let authorized = found?.owner === owner && found?.ownerState.invalidated == false
+    let authorized = found?.owned(by: owner) == true
     lock.unlock()
     guard authorized, let found else {
       return .failure(Self.failureJson(code: "ownership.denied", domain: "core", operation: operation, detail: "session is not owned by this module"))
@@ -1088,6 +1109,111 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
 
   // MARK: - Sessions
 
+  /// Keep the handle in an application-owned service until close succeeds.
+  /// Stop, drain and retire consumers before closing. A refused close retains
+  /// the session so the service can complete those operations and retry.
+  /// Wakes and asynchronous replies run on a private serial queue. Never
+  /// block that queue waiting for another reply. Calling close from a reply
+  /// is supported. Use close exclusively for disposal.
+  public final class NativeSession: Sendable {
+    public let sessionId: String
+    public let admissionJson: String
+    private let sessions: UnifiedBleRustCoreSessions
+    private let token: NativeToken
+
+    fileprivate init(_ sessions: UnifiedBleRustCoreSessions, token: NativeToken, session: MobileCoreSession) {
+      self.sessions = sessions
+      self.token = token
+      sessionId = String(session.sessionId())
+      admissionJson = session.admissionJson()
+    }
+
+    private typealias Reply = (String?, String?) -> Void
+
+    private func submit(
+      _ operation: String, completion: @escaping Reply,
+      start: @escaping (@escaping Reply) -> Void
+    ) {
+      token.queue.async { [token] in
+        guard !token.closing, operation != "session.dispose", operation != "session.continuation-dispose" else {
+          return completion(nil, failureJson(code: "lifecycle.invalid-state", domain: "core", operation: operation,
+            detail: token.closing ? "native session is closing" : "use NativeSession.close to release the session"))
+        }
+        token.pendingReplies += 1
+        start { value, failure in
+          token.queue.async {
+            token.pendingReplies -= 1
+            completion(value, failure)
+          }
+        }
+      }
+    }
+
+    /// Use the session wire for connection, discovery, reads, writes and op.cancel.
+    public func invoke(op: String, argsJson: String, completion: @escaping (String?, String?) -> Void) {
+      submit(op, completion: completion) { [self] reply in
+        sessions.invoke(sessionId: sessionId, ownerToken: token, op: op, argsJson: argsJson, completion: reply)
+      }
+    }
+
+    public func drain(maxItems: UInt32, maxBytes: UInt32, completion: (String?, String?) -> Void) {
+      sessions.drain(sessionId: sessionId, ownerToken: token, maxItems: Double(maxItems), maxBytes: Double(maxBytes), completion: completion)
+    }
+
+    public func nativeConsumer(requestJson: String, completion: @escaping (String?, String?) -> Void) {
+      submit("native.consumer", completion: completion) { [self] reply in
+        switch sessions.entry(sessionId, owner: token, operation: "native.consumer") {
+        case let .failure(failure): reply(nil, failure)
+        case let .success(entry):
+          entry.session.nativeConsumer(requestJson: requestJson, completion: InvokeCompletion { reply($0, nil) })
+        }
+      }
+    }
+
+    public func close(completion: @escaping (String?) -> Void) {
+      token.queue.async { [self] in
+        guard token.pendingReplies == 0, !token.closing else {
+          return completion(failureJson(code: "lifecycle.invalid-state", domain: "cleanup", operation: "rust-core.close-session",
+            detail: token.closing ? "native session is closing" : "native replies remain pending"))
+        }
+        token.closing = true
+        sessions.closeSession(sessionId, ownerToken: token) { [token] failure in
+          token.queue.async {
+            token.closing = false
+            if failure == nil { token.wake.cancel() }
+            completion(failure)
+          }
+        }
+      }
+    }
+  }
+
+  /// Swift only. Share the process radio without borrowing an RN module's
+  /// lifetime or passing the native consumer authority through the bridge.
+  /// On each coalesced wake, drain until the outbox reports no more work.
+  /// Wakes run on a serial background queue after admission returns.
+  @nonobjc public func openNativeSession(
+    owner: String,
+    expectedWireRevision: String = mobileWireRevision(),
+    onWake: @escaping () -> Void,
+    completion: (NativeSession?, String?) -> Void
+  ) {
+    let token = NativeToken()
+    // The wake route retains the token until explicit release, so module
+    // cleanup can never mistake an application lease for an orphaned module.
+    admitSession(owner, expectedWireRevision: expectedWireRevision, ownerToken: token,
+                 onWake: { [token] _ in token.wake.add(data: 1) }) { session, failure in
+      defer { token.wake.activate() }
+      guard let session else {
+        token.wake.cancel()
+        return completion(nil, failure)
+      }
+      let lease = NativeSession(self, token: token, session: session)
+      token.wake.setEventHandler(handler: onWake)
+      completion(lease, nil)
+    }
+  }
+
   /// Resolves Rust's admission JSON, or a failure JSON.
   public func openSession(
     _ owner: String,
@@ -1095,6 +1221,15 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     ownerToken: NSObject,
     onWake: @escaping (String) -> Void,
     completion: (String?, String?) -> Void
+  ) {
+    admitSession(owner, expectedWireRevision: expectedWireRevision, ownerToken: ownerToken, onWake: onWake) { session, failure in
+      completion(session?.admissionJson(), failure)
+    }
+  }
+
+  @nonobjc private func admitSession(
+    _ owner: String, expectedWireRevision: String, ownerToken: NSObject,
+    onWake: @escaping (String) -> Void, completion: (MobileCoreSession?, String?) -> Void
   ) {
     let ownerKey = ObjectIdentifier(ownerToken)
     lock.lock()
@@ -1131,7 +1266,7 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     let wokeEarly = earlyWakes.remove(id) != nil
     lock.unlock()
     if invalidated {
-      closeSession(String(id)) { failure in
+      disposeSession(id) { failure in
         if let failure {
           NSLog("[UnifiedBleRustCoreSessions] disposing late session %llu failed: %@", id, failure)
         }
@@ -1142,39 +1277,29 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
       ))
     }
     if wokeEarly { onWake(String(id)) }
-    completion(session.admissionJson(), nil)
+    completion(session, nil)
   }
 
   /// Resolves Rust's envelope JSON (a domain failure is data inside it), or
   /// a failure JSON when the session cannot be addressed.
   public func invoke(
     sessionId: String,
+    ownerToken: NSObject,
     op: String,
     argsJson: String,
     completion: @escaping (String?, String?) -> Void
   ) {
     // Preserve session admission order while recorded storage is configured.
     // Cancellation is allowed ahead so a delayed admission can be cancelled.
-    if op == "op.cancel" {
-      invokeConfigured(sessionId: sessionId, op: op, argsJson: argsJson, completion: completion)
-      return
-    }
-    invokeQueue.async {
+    let admit = { [self] in
+      let entry: Entry
+      switch self.entry(sessionId, owner: ownerToken, operation: "rust-core.invoke") {
+      case let .failure(failure): return completion(nil, failure)
+      case let .success(found): entry = found
+      }
       do {
-        if op == "gatt.subscribe-recorded" { try self.configureRecordingStorage() }
-        self.invokeConfigured(sessionId: sessionId, op: op, argsJson: argsJson, completion: completion)
-      } catch { completion(nil, Self.recordingFailureJson(error)) }
-    }
-  }
-
-  private func invokeConfigured(
-    sessionId: String, op: String, argsJson: String,
-    completion: @escaping (String?, String?) -> Void
-  ) {
-    switch entry(sessionId, operation: "rust-core.invoke") {
-    case let .failure(failure):
-      completion(nil, failure)
-    case let .success(entry):
+        if op == "gatt.subscribe-recorded" { try configureRecordingStorage() }
+      } catch { return completion(nil, Self.recordingFailureJson(error)) }
       entry.session.invoke(op: op, argsJson: argsJson, completion: InvokeCompletion { envelope in
         if (op == "session.dispose" || op == "gatt.unsubscribe") && Self.disposeFailure(envelope) == nil {
           self.notifyRecoveryHint()
@@ -1182,10 +1307,12 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
         completion(envelope, nil)
       })
     }
+    if op == "op.cancel" { admit() } else { invokeQueue.async { admit() } }
   }
 
   public func drain(
     sessionId: String,
+    ownerToken: NSObject,
     maxItems: Double,
     maxBytes: Double,
     completion: (String?, String?) -> Void
@@ -1196,7 +1323,7 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
         detail: "maxItems and maxBytes must be integers in 1...4294967295"
       ))
     }
-    switch entry(sessionId, operation: "rust-core.drain") {
+    switch entry(sessionId, owner: ownerToken, operation: "rust-core.drain") {
     case let .failure(failure):
       completion(nil, failure)
     case let .success(entry):
@@ -1207,15 +1334,26 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
   /// Disposes the session through Rust (idempotent there: a second dispose
   /// of a released session releases nothing), then forgets the lease. A
   /// dispose that did not release keeps the lease so a retry can finish it.
-  public func closeSession(_ sessionId: String, completion: @escaping (String?) -> Void) {
+  public func closeSession(_ sessionId: String, ownerToken: NSObject, completion: @escaping (String?) -> Void) {
     guard let id = Self.sessionNumber(sessionId) else {
       return completion(Self.failureJson(
         code: "argument.invalid", domain: "core", operation: "rust-core.close-session",
         detail: "sessionId is not a decimal session id"
       ))
     }
+    disposeSession(id, ownerToken: ownerToken, completion: completion)
+  }
+
+  /// Only process cleanup (late admission, invalidation, retry) may proceed
+  /// without a live caller token. Check ownership before joining any flight.
+  @nonobjc private func disposeSession(_ id: UInt64, ownerToken: NSObject? = nil, completion: @escaping (String?) -> Void) {
     lock.lock()
     let held = sessions[id]
+    if let ownerToken, let held, !held.owned(by: ownerToken) {
+      lock.unlock()
+      return completion(Self.failureJson(code: "ownership.denied", domain: "core",
+        operation: "rust-core.close-session", detail: "session is not owned by this caller"))
+    }
     if held != nil, var flight = disposalFlights[id] {
       flight.completions.append(completion)
       disposalFlights[id] = flight
@@ -1247,7 +1385,7 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     pruneOwnerStatesLocked()
     lock.unlock()
     for id in owned {
-      closeSession(String(id)) { failure in
+      disposeSession(id) { failure in
         if let failure {
           NSLog("[UnifiedBleRustCoreSessions] disposing session %llu at module teardown failed: %@", id, failure)
         }
@@ -1289,7 +1427,7 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
       let shouldRetry = cleanupPending.contains(id) && sessions[id] != nil
       lock.unlock()
       if shouldRetry {
-        closeSession(String(id)) { failure in
+        disposeSession(id) { failure in
           if let failure {
             NSLog("[UnifiedBleRustCoreSessions] retrying session %llu disposal failed: %@", id, failure)
           }
@@ -1311,12 +1449,13 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
   public func wake(sessionId: UInt64) {
     lock.lock()
     let entry = sessions[sessionId]
-    if entry == nil, sessionId > highestIssued {
+    let issued = sessionId <= highestIssued
+    if entry == nil, !issued {
       earlyWakes.insert(sessionId)
     }
     lock.unlock()
     guard let entry else {
-      if sessionId <= highestIssued {
+      if issued {
         NSLog("[UnifiedBleRustCoreSessions] wake for closed session %llu", sessionId)
       }
       return
@@ -2124,7 +2263,7 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     case failure(String)
   }
 
-  private func entry(_ sessionId: String, operation: String) -> Addressed {
+  private func entry(_ sessionId: String, owner: NSObject, operation: String) -> Addressed {
     guard let id = Self.sessionNumber(sessionId) else {
       return .failure(Self.failureJson(
         code: "argument.invalid", domain: "core", operation: operation, detail: "sessionId is not a decimal session id"
@@ -2133,8 +2272,15 @@ public final class UnifiedBleRustCoreSessions: NSObject, MobileWakeSink, @unchec
     lock.lock()
     let found = sessions[id]
     let issued = id <= highestIssued
+    let authorized = found?.owned(by: owner) == true
     lock.unlock()
-    if let found { return .success(found) }
+    if let found {
+      guard authorized else {
+        return .failure(Self.failureJson(code: "ownership.denied", domain: "core", operation: operation,
+          detail: "session is not owned by this caller"))
+      }
+      return .success(found)
+    }
     return .failure(Self.failureJson(
       code: issued ? "lifecycle.destroyed" : "argument.invalid",
       domain: "core",

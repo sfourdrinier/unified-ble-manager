@@ -422,7 +422,7 @@ pub enum CentralDelegateEvent {
         peripheral_uuid: Uuid,
         service_uuid: AttrKey,
         characteristic_uuid: AttrKey,
-        data: Vec<u8>,
+        data: super::internal::CapturedValue,
     },
     CharacteristicWritten {
         peripheral_uuid: Uuid,
@@ -1647,6 +1647,7 @@ declare_class!(
             characteristic: &CBCharacteristic,
             error: Option<&NSError>,
         ) {
+            let receipt = crate::api::NotificationReceipt::capture();
             trace!(
                 "delegate_peripheral_didupdatevalueforcharacteristic_error {} {} {}",
                 peripheral_debug(peripheral),
@@ -1680,12 +1681,12 @@ declare_class!(
                     return;
                 };
                 let Some(_callback) = owner.begin_callback() else { self.fail_ticket_capacity(); return; };
-                if owner.value((service_uuid, characteristic_uuid), unsafe { characteristic.isNotifying() }, &data) {
+                if owner.value_with_receipt((service_uuid, characteristic_uuid), unsafe { characteristic.isNotifying() }, &data, receipt) {
                     self.send_peer_event(peripheral_uuid, CentralDelegateEvent::CharacteristicNotified {
                         peripheral_uuid,
                         service_uuid,
                         characteristic_uuid,
-                        data,
+                        data: super::internal::CapturedValue { bytes: data, receipt },
                     });
                 }
                 // Notify BluetoothGATTCharacteristic::read_value that read was successful.
@@ -2506,7 +2507,7 @@ impl CentralDelegate {
                 if let Some(generation) = state.generation.filter(|_| !read_failed || possible) {
                     let value = crate::api::ValueNotification { uuid: route.1.uuid, instance: route.1.instance,
                         service_uuid: route.0.uuid, service_instance: route.0.instance, value: Vec::new(),
-                        source_failure: Some(error.clone()), lost_before: 0 };
+                        source_failure: Some(error.clone()), receipt: None, lost_before: 0 };
                     let _ = owner.faults.publish_source_event_with_provenance(generation,
                         crate::api::NotificationEvent::Value(value), crate::ubm_peer_notification_ingress::CallbackProvenance::Unknown);
                 }
@@ -3664,7 +3665,7 @@ mod delegate_executor_lifetime_tests {
         }
         for _ in 0..1000 {
             delegate.handoff_retained(peer, &owner, CentralDelegateEvent::CharacteristicNotified {
-                peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: vec![1],
+                peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: crate::corebluetooth::internal::CapturedValue { bytes: vec![1], receipt: crate::api::NotificationReceipt::capture() },
             }, Some((peer, route)));
         }
         let effect = {

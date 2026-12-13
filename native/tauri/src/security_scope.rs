@@ -1,3 +1,4 @@
+// native/tauri/src/security_scope.rs
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -71,10 +72,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(parsed, expected);
-        let capability: tauri::utils::acl::capability::Capability = serde_json::from_str(
-            include_str!("../../../example-tauri/src-tauri/capabilities/main.json"),
-        )
-        .unwrap();
+        let capability: tauri::utils::acl::capability::Capability =
+            crate::repository_fixture("example-tauri/src-tauri/capabilities/main.json");
         for permission in &expected[..4] {
             assert!(capability
                 .permissions

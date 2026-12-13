@@ -157,6 +157,7 @@ fn value(instance: u64, bytes: &[u8]) -> NotificationEvent {
         service_instance: 1,
         value: bytes.to_vec(),
         source_failure: None,
+        receipt: None,
         lost_before: 0,
     })
 }

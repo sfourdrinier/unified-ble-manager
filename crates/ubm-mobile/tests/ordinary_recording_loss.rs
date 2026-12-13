@@ -75,6 +75,7 @@ async fn refused_final_drain_reports_loss_after_radio_release() {
     .await
     .unwrap();
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -86,6 +87,7 @@ async fn refused_final_drain_reports_loss_after_radio_release() {
         value: vec![7, 8, 9],
     });
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),

@@ -102,11 +102,24 @@ public final class MobileCoreBridge {
             this.characteristics = characteristics.clone(); this.itemCapacity = itemCapacity; this.byteCapacity = byteCapacity;
         }
     }
+    /** Immutable GATT callback clocks shared by ordered and ordinary delivery. */
+    public static final class NotificationReceipt {
+        public final double receivedAtUtcMs, receivedAtMonotonicMs;
+        public final String clockId;
+
+        public NotificationReceipt(double receivedAtUtcMs, double receivedAtMonotonicMs, String clockId) {
+            this.receivedAtUtcMs = receivedAtUtcMs;
+            this.receivedAtMonotonicMs = receivedAtMonotonicMs;
+            this.clockId = clockId;
+        }
+    }
+
     /** Ordered source records include subsequent-source-failure (failure fields)
      * and failure-observations-omitted (unknown number; no count). */
     public static final class OrderedRecord {
         public String kind, provenance, delivery, scope, unit, reason, nativeDomain, nativeCode, bridgeCode, detail, rejectedKind, failureKind, nativeName;
         public OrderedRegistration member, failureMember, rejectedMember;
+        public NotificationReceipt receipt;
         public long ordinal, scopeMember, count, byteCount, rejectedByteCount, barrierId, rejectedBarrierId, markerId, rejectedMarkerId;
         public boolean hasCount, hasByteCount, uncertainTail, dispatched;
         public int gattStatus;
@@ -601,7 +614,7 @@ public final class MobileCoreBridge {
 
     public static native int nativeIngestServicesChanged(String peerId);
 
-    public static native int nativeIngestNotification(String peerId, String serviceUuid, long serviceOccurrence, String characteristicUuid, long characteristicOccurrence, long epoch, byte[] value);
+    public static native int nativeIngestNotificationWithReceipt(String peerId, String serviceUuid, long serviceOccurrence, String characteristicUuid, long characteristicOccurrence, long epoch, byte[] value, NotificationReceipt receipt);
 
     /** Android ordered source wake; both identities retain the exact unsigned bit pattern. */
     public static native int nativeIngestOrderedWake(long sourceGeneration, long groupId);
@@ -636,6 +649,10 @@ public final class MobileCoreBridge {
     public static native String nativeShutdownHostForBinding(long binding);
     public static native long nativeFindRetainedBinding(RadioHost radio);
     public static native String nativeOpenSessionForBinding(long binding, String owner, String expectedWireRevision, String backgroundScope);
+    /** Application-owned session. Its own background leases end with session.dispose. */
+    public static native String nativeOpenConsumerSessionForBinding(long binding, String owner, String expectedWireRevision);
+    /** Trusted native session control, distinct from the React Native operation table. */
+    public static native void nativeConsumerForBinding(long binding, long session, String requestJson, InvokeCallback callback);
     public static native void nativeInvokeForBinding(long binding, long session, String op, String args, InvokeCallback callback);
     public static native String nativeDrainForBinding(long binding, long session, int maxItems, int maxBytes);
     public static native String nativeReleaseBackgroundScopeForBinding(long binding, String scope);
@@ -669,7 +686,7 @@ public final class MobileCoreBridge {
     public static native int nativeIngestConnectionForBinding(long binding, String peerId, boolean connected, int status);
     public static native int nativeIngestConnectionForGenerationForBinding(long binding, String peerId, String expectedGeneration, boolean connected, int status);
     public static native int nativeIngestServicesChangedForBinding(long binding, String peerId);
-    public static native int nativeIngestNotificationForBinding(long binding, String peerId, String serviceUuid, long serviceOccurrence, String characteristicUuid, long characteristicOccurrence, long epoch, byte[] value);
+    public static native int nativeIngestNotificationWithReceiptForBinding(long binding, String peerId, String serviceUuid, long serviceOccurrence, String characteristicUuid, long characteristicOccurrence, long epoch, byte[] value, NotificationReceipt receipt);
     public static native int nativeIngestOrderedWakeForBinding(long binding, long sourceGeneration, long groupId);
     public static native int nativeIngestOrderedWakeFailureForBinding(long binding, long sourceGeneration, long groupId);
     public static native int nativeIngestNotificationSourceFailedForBinding(long binding, String peerId, String serviceUuid, long serviceOccurrence, String characteristicUuid, long characteristicOccurrence, long epoch, String kind, int gattStatus, String detail, boolean dispatched, String nativeCode);

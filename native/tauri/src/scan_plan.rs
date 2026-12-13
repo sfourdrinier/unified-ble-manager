@@ -1,3 +1,4 @@
+// native/tauri/src/scan_plan.rs
 use std::collections::BTreeMap;
 
 use serde_json::Number;
@@ -1501,9 +1502,8 @@ mod tests {
     /// that failed on hardware with `protocol.malformed` at `tauri.scan-query`.
     #[test]
     fn ts_corpus_queries_decode_with_identical_canonical_json_and_digest() {
-        let corpus = include_str!("../../../__tests__/fixtures/scan-query-digests.json");
         let corpus: serde_json::Value =
-            serde_json::from_str(corpus).expect("scan-query digest corpus must parse");
+            crate::repository_fixture("__tests__/fixtures/scan-query-digests.json");
         let entries = corpus
             .get("entries")
             .and_then(|value| value.as_array())

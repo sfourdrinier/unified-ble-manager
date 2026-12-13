@@ -85,6 +85,11 @@ mod tests {
                 member: 9,
                 epoch: u64::MAX,
             },
+            receipt: Some(ubm_core::central::NotificationReceipt {
+                received_at_utc_ms: 1789999999999.125,
+                received_at_monotonic_ms: 27.5,
+                clock_id: "source".into(),
+            }),
             value: vec![0, 255],
             delivery: ObservedDelivery::Unknown,
             provenance: ubm_core::central::NotificationProvenance::Unknown,
@@ -92,8 +97,20 @@ mod tests {
         let item = IpcValue::from_wire(encoded).unwrap();
         let mut delivery = OrderedDelivery::default();
         delivery.retain(item.clone()).unwrap();
-        assert_eq!(delivery.retained(), Some(("1", &item)));
-        assert_eq!(delivery.retained(), Some(("1", &item)));
+        for _ in 0..2 {
+            let (id, retained) = delivery.retained().unwrap();
+            assert_eq!((id, retained), ("1", &item));
+            let wire = retained.clone().into_wire();
+            assert_eq!(
+                wire["receipt"],
+                serde_json::json!({
+                    "receivedAtUtcMs": 1789999999999.125,
+                    "receivedAtMonotonicMs": 27.5,
+                    "clockId": "source",
+                    "origin": "native"
+                })
+            );
+        }
         delivery.acknowledge(Some("1")).unwrap();
         assert!(delivery.retained().is_none());
     }

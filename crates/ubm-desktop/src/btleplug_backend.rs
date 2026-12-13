@@ -2732,6 +2732,7 @@ impl BtleplugRadio {
         let mut queue = self.notification_rx.lock().await;
         let event = queue.recv().await?;
         if let RadioEvent::Notification { ref value, .. }
+        | RadioEvent::NotificationWithReceipt { ref value, .. }
         | RadioEvent::NotificationWithProvenance { ref value, .. } = event
         {
             ingress_release(&self.ingress_bytes, value.len() as u64);
@@ -2816,6 +2817,7 @@ impl BtleplugRadio {
         let mut queue = self.notification_rx.lock().await;
         if let Ok(event) = queue.try_recv() {
             if let RadioEvent::Notification { ref value, .. }
+            | RadioEvent::NotificationWithReceipt { ref value, .. }
             | RadioEvent::NotificationWithProvenance { ref value, .. } = event
             {
                 ingress_release(&self.ingress_bytes, value.len() as u64);
@@ -4178,14 +4180,26 @@ fn forward_one(
         *unreported_loss = unreported_loss.saturating_add(1);
         return Forwarded::Open;
     }
-    let event = RadioEvent::Notification {
-        peer_id: target.peer_id.clone(),
-        service_uuid: target.service_uuid.clone(),
-        service_occurrence: target.service_occurrence,
-        characteristic_uuid: target.characteristic_uuid.clone(),
-        characteristic_occurrence: target.characteristic_occurrence,
-        epoch: target.epoch,
-        value: note.value,
+    let event = match note.receipt {
+        Some(receipt) => RadioEvent::NotificationWithReceipt {
+            peer_id: target.peer_id.clone(),
+            service_uuid: target.service_uuid.clone(),
+            service_occurrence: target.service_occurrence,
+            characteristic_uuid: target.characteristic_uuid.clone(),
+            characteristic_occurrence: target.characteristic_occurrence,
+            epoch: target.epoch,
+            value: note.value,
+            receipt: crate::peer_notification_ingress::native_receipt(receipt),
+        },
+        None => RadioEvent::Notification {
+            peer_id: target.peer_id.clone(),
+            service_uuid: target.service_uuid.clone(),
+            service_occurrence: target.service_occurrence,
+            characteristic_uuid: target.characteristic_uuid.clone(),
+            characteristic_occurrence: target.characteristic_occurrence,
+            epoch: target.epoch,
+            value: note.value,
+        },
     };
     match sender.try_send(event) {
         Ok(()) => Forwarded::Open,
@@ -4756,6 +4770,10 @@ impl RadioBoundary for BtleplugRadio {
             .peer_failure_recoveries
             .retire_ack(descriptor, source_ack_id);
         async move { result }
+    }
+
+    fn native_consumer_supported(&self) -> bool {
+        true
     }
 
     async fn prepare_ordered_source(
@@ -10468,6 +10486,7 @@ mod tests {
             service_instance: 0,
             value,
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         }
     }
@@ -10749,6 +10768,7 @@ mod tests {
             service_instance,
             value: vec![0x01],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         let route = NotificationRoute::new(uuid(HRM_SERVICE), 0x10, uuid(HRM_MEASUREMENT), 0x12);

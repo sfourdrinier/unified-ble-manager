@@ -206,6 +206,7 @@ impl BroadcastTerminal {
                 service_instance: note.service_instance,
                 value: Vec::new(),
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             });
             self.omitted = Some(OmittedOverflows {
@@ -1657,6 +1658,7 @@ mod ubm_lag_tests {
             service_instance: 0,
             value: vec![byte],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         }
     }
@@ -3148,6 +3150,7 @@ mod retained_fault_tests {
             service_uuid: Uuid::nil(),
             service_instance: 7,
             value: vec![instance as u8],
+            receipt: None,
             lost_before: 0,
             source_failure: failure
                 .then(|| PlatformError::new("corebluetooth", "17", "original NSError")),

@@ -79,6 +79,7 @@ fn polar_advertisement() -> RadioIngress {
 
 fn hr_value(bytes: &[u8], epoch: u64) -> RadioIngress {
     RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.to_owned(),
             service_uuid: HR_SERVICE.to_owned(),
@@ -4848,6 +4849,11 @@ async fn ordered_session_replays_delivery_before_ack_and_preserves_aba_and_loss(
     };
     let records = Arc::new(Mutex::new(vec![
         OrderedRecord::Value {
+            receipt: Some(ubm_core::central::NotificationReceipt {
+                received_at_utc_ms: 1800.5,
+                received_at_monotonic_ms: 35.25,
+                clock_id: "radio".into(),
+            }),
             member: a,
             ordinal: 1,
             value: vec![1],
@@ -4855,6 +4861,11 @@ async fn ordered_session_replays_delivery_before_ack_and_preserves_aba_and_loss(
             provenance: OrderedProvenance::Notification,
         },
         OrderedRecord::Value {
+            receipt: Some(ubm_core::central::NotificationReceipt {
+                received_at_utc_ms: 1200.125,
+                received_at_monotonic_ms: 37.5,
+                clock_id: "radio".into(),
+            }),
             member: b,
             ordinal: 2,
             value: vec![2],
@@ -4862,6 +4873,7 @@ async fn ordered_session_replays_delivery_before_ack_and_preserves_aba_and_loss(
             provenance: OrderedProvenance::Notification,
         },
         OrderedRecord::Value {
+            receipt: None,
             member: a,
             ordinal: 3,
             value: vec![3],
@@ -4995,6 +5007,16 @@ async fn ordered_session_replays_delivery_before_ack_and_preserves_aba_and_loss(
     assert_eq!(delivered[0]["memberId"], "0");
     assert_eq!(delivered[1]["memberId"], "1");
     assert_eq!(delivered[2]["memberId"], "0");
+    // A wall-clock jump between callbacks must not reorder the queue or retime on retry.
+    assert_eq!(
+        delivered[0]["receipt"],
+        serde_json::json!({"origin":"native","clockId":"radio","receivedAtUtcMs":1800.5,"receivedAtMonotonicMs":35.25})
+    );
+    assert_eq!(
+        delivered[1]["receipt"],
+        serde_json::json!({"origin":"native","clockId":"radio","receivedAtUtcMs":1200.125,"receivedAtMonotonicMs":37.5})
+    );
+    assert!(delivered[2].get("receipt").is_none());
     assert_eq!(delivered[0]["ordinal"], "1");
     assert_eq!(delivered[1]["ordinal"], "2");
     assert_eq!(delivered[2]["ordinal"], "3");

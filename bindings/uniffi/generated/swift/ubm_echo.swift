@@ -567,6 +567,22 @@ fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
+    typealias FfiType = Double
+    typealias SwiftType = Double
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Double {
+        return try lift(readDouble(&buf))
+    }
+
+    public static func write(_ value: Double, into buf: inout [UInt8]) {
+        writeDouble(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterBool : FfiConverter {
     typealias FfiType = Int8
     typealias SwiftType = Bool
@@ -1674,6 +1690,8 @@ public protocol MobileCoreSessionProtocol: AnyObject, Sendable {
 
     func invoke(op: String, argsJson: String, completion: MobileInvokeCompletion)
 
+    func nativeConsumer(requestJson: String, completion: MobileInvokeCompletion)
+
     func negotiateScanEndVersion(offeredJson: String) throws  -> String
 
     func negotiateScanEndVersionQualified(offeredJson: String) throws  -> String
@@ -1768,6 +1786,16 @@ open func invoke(op: String, argsJson: String, completion: MobileInvokeCompletio
             self.uniffiCloneHandle(),
         FfiConverterString.lower(op),
         FfiConverterString.lower(argsJson),
+        FfiConverterCallbackInterfaceMobileInvokeCompletion_lower(completion),uniffiCallStatus
+    )
+}
+}
+
+open func nativeConsumer(requestJson: String, completion: MobileInvokeCompletion)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(requestJson),
         FfiConverterCallbackInterfaceMobileInvokeCompletion_lower(completion),uniffiCallStatus
     )
 }
@@ -3662,6 +3690,64 @@ public func FfiConverterTypeMobileManufacturerData_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeMobileManufacturerData_lower(_ value: MobileManufacturerData) -> RustBuffer {
     return FfiConverterTypeMobileManufacturerData.lower(value)
+}
+
+
+public struct MobileNotificationReceipt: Equatable, Hashable {
+    public var receivedAtUtcMs: Double
+    public var receivedAtMonotonicMs: Double
+    public var clockId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(receivedAtUtcMs: Double, receivedAtMonotonicMs: Double, clockId: String) {
+        self.receivedAtUtcMs = receivedAtUtcMs
+        self.receivedAtMonotonicMs = receivedAtMonotonicMs
+        self.clockId = clockId
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MobileNotificationReceipt: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMobileNotificationReceipt: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MobileNotificationReceipt {
+        return
+            try MobileNotificationReceipt(
+                receivedAtUtcMs: FfiConverterDouble.read(from: &buf),
+                receivedAtMonotonicMs: FfiConverterDouble.read(from: &buf),
+                clockId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MobileNotificationReceipt, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.receivedAtUtcMs, into: &buf)
+        FfiConverterDouble.write(value.receivedAtMonotonicMs, into: &buf)
+        FfiConverterString.write(value.clockId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMobileNotificationReceipt_lift(_ buf: RustBuffer) throws -> MobileNotificationReceipt {
+    return try FfiConverterTypeMobileNotificationReceipt.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMobileNotificationReceipt_lower(_ value: MobileNotificationReceipt) -> RustBuffer {
+    return FfiConverterTypeMobileNotificationReceipt.lower(value)
 }
 
 
@@ -5950,6 +6036,8 @@ public enum MobileOrderedRecord: Equatable, Hashable {
     case failureObservationsOmitted
     case subsequentSourceFailureV2(failure: MobilePlatformFailure, instance: MobileInstance, sourceGeneration: String, sourceMember: UInt64, epoch: UInt64, batchId: UInt64, recordIndex: UInt32
     )
+    case valueWithReceipt(member: MobileOrderedRegistration, ordinal: UInt64, value: Data, delivery: String, provenance: String, receipt: MobileNotificationReceipt
+    )
 
 
 
@@ -6001,6 +6089,9 @@ public struct FfiConverterTypeMobileOrderedRecord: FfiConverterRustBuffer {
         case 10: return .failureObservationsOmitted
 
         case 11: return .subsequentSourceFailureV2(failure: try FfiConverterTypeMobilePlatformFailure.read(from: &buf), instance: try FfiConverterTypeMobileInstance.read(from: &buf), sourceGeneration: try FfiConverterString.read(from: &buf), sourceMember: try FfiConverterUInt64.read(from: &buf), epoch: try FfiConverterUInt64.read(from: &buf), batchId: try FfiConverterUInt64.read(from: &buf), recordIndex: try FfiConverterUInt32.read(from: &buf)
+        )
+
+        case 12: return .valueWithReceipt(member: try FfiConverterTypeMobileOrderedRegistration.read(from: &buf), ordinal: try FfiConverterUInt64.read(from: &buf), value: try FfiConverterData.read(from: &buf), delivery: try FfiConverterString.read(from: &buf), provenance: try FfiConverterString.read(from: &buf), receipt: try FfiConverterTypeMobileNotificationReceipt.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -6091,6 +6182,16 @@ public struct FfiConverterTypeMobileOrderedRecord: FfiConverterRustBuffer {
             FfiConverterUInt64.write(epoch, into: &buf)
             FfiConverterUInt64.write(batchId, into: &buf)
             FfiConverterUInt32.write(recordIndex, into: &buf)
+
+
+        case let .valueWithReceipt(member,ordinal,value,delivery,provenance,receipt):
+            writeInt(&buf, Int32(12))
+            FfiConverterTypeMobileOrderedRegistration.write(member, into: &buf)
+            FfiConverterUInt64.write(ordinal, into: &buf)
+            FfiConverterData.write(value, into: &buf)
+            FfiConverterString.write(delivery, into: &buf)
+            FfiConverterString.write(provenance, into: &buf)
+            FfiConverterTypeMobileNotificationReceipt.write(receipt, into: &buf)
 
         }
     }
@@ -6993,6 +7094,8 @@ public enum MobileRadioIngress: Equatable, Hashable {
     )
     case dropped(ingressClass: String, detail: String
     )
+    case notificationWithReceipt(instance: MobileInstance, epoch: UInt64, value: Data, receipt: MobileNotificationReceipt
+    )
 
 
 
@@ -7054,6 +7157,9 @@ public struct FfiConverterTypeMobileRadioIngress: FfiConverterRustBuffer {
         )
 
         case 14: return .dropped(ingressClass: try FfiConverterString.read(from: &buf), detail: try FfiConverterString.read(from: &buf)
+        )
+
+        case 15: return .notificationWithReceipt(instance: try FfiConverterTypeMobileInstance.read(from: &buf), epoch: try FfiConverterUInt64.read(from: &buf), value: try FfiConverterData.read(from: &buf), receipt: try FfiConverterTypeMobileNotificationReceipt.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -7147,6 +7253,14 @@ public struct FfiConverterTypeMobileRadioIngress: FfiConverterRustBuffer {
             writeInt(&buf, Int32(14))
             FfiConverterString.write(ingressClass, into: &buf)
             FfiConverterString.write(detail, into: &buf)
+
+
+        case let .notificationWithReceipt(instance,epoch,value,receipt):
+            writeInt(&buf, Int32(15))
+            FfiConverterTypeMobileInstance.write(instance, into: &buf)
+            FfiConverterUInt64.write(epoch, into: &buf)
+            FfiConverterData.write(value, into: &buf)
+            FfiConverterTypeMobileNotificationReceipt.write(receipt, into: &buf)
 
         }
     }
@@ -10188,6 +10302,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke() != 36422) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer() != 44471) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version() != 27757) {

@@ -713,6 +713,8 @@ def _uniffi_check_api_checksums(lib):
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke() != 36422:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer() != 44471:
+        raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version() != 27757:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version_qualified() != 5818:
@@ -1037,6 +1039,9 @@ _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_drain.resty
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke.argtypes = (
 )
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke.restype = ctypes.c_uint16
+_UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer.argtypes = (
+)
+_UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer.restype = ctypes.c_uint16
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version.argtypes = (
 )
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version.restype = ctypes.c_uint16
@@ -1653,6 +1658,13 @@ _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke.argtypes =
     ctypes.POINTER(_UniffiRustCallStatus),
 )
 _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke.restype = None
+_UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer.argtypes = (
+    ctypes.c_uint64,
+    _UniffiRustBuffer,
+    ctypes.c_uint64,
+    ctypes.POINTER(_UniffiRustCallStatus),
+)
+_UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer.restype = None
 _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_negotiate_scan_end_version.argtypes = (
     ctypes.c_uint64,
     _UniffiRustBuffer,
@@ -3098,6 +3110,57 @@ class _UniffiFfiConverterTypeMobileGattSnapshotIdentity(_UniffiConverterRustBuff
         _UniffiFfiConverterString.write(value.owner, buf)
         _UniffiFfiConverterUInt64.write(value.attachment, buf)
         _UniffiFfiConverterUInt64.write(value.revision, buf)
+
+class _UniffiFfiConverterFloat64(_UniffiConverterPrimitiveFloat):
+    @staticmethod
+    def read(buf):
+        return buf.read_double()
+
+    @staticmethod
+    def write(value, buf):
+        buf.write_double(value)
+
+@dataclass
+class MobileNotificationReceipt:
+    def __init__(self, *, received_at_utc_ms:float, received_at_monotonic_ms:float, clock_id:str):
+        self.received_at_utc_ms = received_at_utc_ms
+        self.received_at_monotonic_ms = received_at_monotonic_ms
+        self.clock_id = clock_id
+
+
+
+
+    def __str__(self):
+        return "MobileNotificationReceipt(received_at_utc_ms={}, received_at_monotonic_ms={}, clock_id={})".format(self.received_at_utc_ms, self.received_at_monotonic_ms, self.clock_id)
+    def __eq__(self, other):
+        if self.received_at_utc_ms != other.received_at_utc_ms:
+            return False
+        if self.received_at_monotonic_ms != other.received_at_monotonic_ms:
+            return False
+        if self.clock_id != other.clock_id:
+            return False
+        return True
+
+class _UniffiFfiConverterTypeMobileNotificationReceipt(_UniffiConverterRustBuffer):
+    @staticmethod
+    def read(buf):
+        return MobileNotificationReceipt(
+            received_at_utc_ms=_UniffiFfiConverterFloat64.read(buf),
+            received_at_monotonic_ms=_UniffiFfiConverterFloat64.read(buf),
+            clock_id=_UniffiFfiConverterString.read(buf),
+        )
+
+    @staticmethod
+    def check_lower(value):
+        _UniffiFfiConverterFloat64.check_lower(value.received_at_utc_ms)
+        _UniffiFfiConverterFloat64.check_lower(value.received_at_monotonic_ms)
+        _UniffiFfiConverterString.check_lower(value.clock_id)
+
+    @staticmethod
+    def write(value, buf):
+        _UniffiFfiConverterFloat64.write(value.received_at_utc_ms, buf)
+        _UniffiFfiConverterFloat64.write(value.received_at_monotonic_ms, buf)
+        _UniffiFfiConverterString.write(value.clock_id, buf)
 
 
 
@@ -6782,6 +6845,55 @@ class MobileOrderedRecord:
                 return False
             return True
 
+    @dataclass
+    class VALUE_WITH_RECEIPT:
+
+        def __init__(self, member:MobileOrderedRegistration, ordinal:int, value:bytes, delivery:str, provenance:str, receipt:MobileNotificationReceipt):
+            self.member = member
+
+
+            self.ordinal = ordinal
+
+
+            self.value = value
+
+
+            self.delivery = delivery
+
+
+            self.provenance = provenance
+
+
+            self.receipt = receipt
+
+
+            pass
+
+
+
+
+
+        def __str__(self):
+            return "MobileOrderedRecord.VALUE_WITH_RECEIPT(member={}, ordinal={}, value={}, delivery={}, provenance={}, receipt={})".format(self.member, self.ordinal, self.value, self.delivery, self.provenance, self.receipt)
+        def __eq__(self, other):
+            if not isinstance(other, MobileOrderedRecord):
+                return NotImplemented
+            if not other.is_VALUE_WITH_RECEIPT():
+                return False
+            if self.member != other.member:
+                return False
+            if self.ordinal != other.ordinal:
+                return False
+            if self.value != other.value:
+                return False
+            if self.delivery != other.delivery:
+                return False
+            if self.provenance != other.provenance:
+                return False
+            if self.receipt != other.receipt:
+                return False
+            return True
+
 
 
     # For each variant, we have `is_NAME` and `is_name` methods for easily checking
@@ -6830,6 +6942,10 @@ class MobileOrderedRecord:
         return isinstance(self, MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE_V2)
     def is_subsequent_source_failure_v2(self) -> bool:
         return isinstance(self, MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE_V2)
+    def is_VALUE_WITH_RECEIPT(self) -> bool:
+        return isinstance(self, MobileOrderedRecord.VALUE_WITH_RECEIPT)
+    def is_value_with_receipt(self) -> bool:
+        return isinstance(self, MobileOrderedRecord.VALUE_WITH_RECEIPT)
 
 
 # Now, a little trick - we make each nested variant class be a subclass of the main
@@ -6846,6 +6962,7 @@ MobileOrderedRecord.SOURCE_FAILED = type("MobileOrderedRecord.SOURCE_FAILED", (M
 MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE = type("MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE", (MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE, MobileOrderedRecord,), {})  # type: ignore
 MobileOrderedRecord.FAILURE_OBSERVATIONS_OMITTED = type("MobileOrderedRecord.FAILURE_OBSERVATIONS_OMITTED", (MobileOrderedRecord.FAILURE_OBSERVATIONS_OMITTED, MobileOrderedRecord,), {})  # type: ignore
 MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE_V2 = type("MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE_V2", (MobileOrderedRecord.SUBSEQUENT_SOURCE_FAILURE_V2, MobileOrderedRecord,), {})  # type: ignore
+MobileOrderedRecord.VALUE_WITH_RECEIPT = type("MobileOrderedRecord.VALUE_WITH_RECEIPT", (MobileOrderedRecord.VALUE_WITH_RECEIPT, MobileOrderedRecord,), {})  # type: ignore
 
 
 
@@ -6925,6 +7042,15 @@ class _UniffiFfiConverterTypeMobileOrderedRecord(_UniffiConverterRustBuffer):
                 _UniffiFfiConverterUInt64.read(buf),
                 _UniffiFfiConverterUInt32.read(buf),
             )
+        if variant == 12:
+            return MobileOrderedRecord.VALUE_WITH_RECEIPT(
+                _UniffiFfiConverterTypeMobileOrderedRegistration.read(buf),
+                _UniffiFfiConverterUInt64.read(buf),
+                _UniffiFfiConverterBytes.read(buf),
+                _UniffiFfiConverterString.read(buf),
+                _UniffiFfiConverterString.read(buf),
+                _UniffiFfiConverterTypeMobileNotificationReceipt.read(buf),
+            )
         raise InternalError("Raw enum value doesn't match any cases")
 
     @staticmethod
@@ -6988,6 +7114,14 @@ class _UniffiFfiConverterTypeMobileOrderedRecord(_UniffiConverterRustBuffer):
             _UniffiFfiConverterUInt64.check_lower(value.epoch)
             _UniffiFfiConverterUInt64.check_lower(value.batch_id)
             _UniffiFfiConverterUInt32.check_lower(value.record_index)
+            return
+        if value.is_VALUE_WITH_RECEIPT():
+            _UniffiFfiConverterTypeMobileOrderedRegistration.check_lower(value.member)
+            _UniffiFfiConverterUInt64.check_lower(value.ordinal)
+            _UniffiFfiConverterBytes.check_lower(value.value)
+            _UniffiFfiConverterString.check_lower(value.delivery)
+            _UniffiFfiConverterString.check_lower(value.provenance)
+            _UniffiFfiConverterTypeMobileNotificationReceipt.check_lower(value.receipt)
             return
         raise ValueError(value)
 
@@ -7053,6 +7187,14 @@ class _UniffiFfiConverterTypeMobileOrderedRecord(_UniffiConverterRustBuffer):
             _UniffiFfiConverterUInt64.write(value.epoch, buf)
             _UniffiFfiConverterUInt64.write(value.batch_id, buf)
             _UniffiFfiConverterUInt32.write(value.record_index, buf)
+        if value.is_VALUE_WITH_RECEIPT():
+            buf.write_i32(12)
+            _UniffiFfiConverterTypeMobileOrderedRegistration.write(value.member, buf)
+            _UniffiFfiConverterUInt64.write(value.ordinal, buf)
+            _UniffiFfiConverterBytes.write(value.value, buf)
+            _UniffiFfiConverterString.write(value.delivery, buf)
+            _UniffiFfiConverterString.write(value.provenance, buf)
+            _UniffiFfiConverterTypeMobileNotificationReceipt.write(value.receipt, buf)
 
 
 
@@ -9854,6 +9996,45 @@ class MobileRadioIngress:
                 return False
             return True
 
+    @dataclass
+    class NOTIFICATION_WITH_RECEIPT:
+
+        def __init__(self, instance:MobileInstance, epoch:int, value:bytes, receipt:MobileNotificationReceipt):
+            self.instance = instance
+
+
+            self.epoch = epoch
+
+
+            self.value = value
+
+
+            self.receipt = receipt
+
+
+            pass
+
+
+
+
+
+        def __str__(self):
+            return "MobileRadioIngress.NOTIFICATION_WITH_RECEIPT(instance={}, epoch={}, value={}, receipt={})".format(self.instance, self.epoch, self.value, self.receipt)
+        def __eq__(self, other):
+            if not isinstance(other, MobileRadioIngress):
+                return NotImplemented
+            if not other.is_NOTIFICATION_WITH_RECEIPT():
+                return False
+            if self.instance != other.instance:
+                return False
+            if self.epoch != other.epoch:
+                return False
+            if self.value != other.value:
+                return False
+            if self.receipt != other.receipt:
+                return False
+            return True
+
 
 
     # For each variant, we have `is_NAME` and `is_name` methods for easily checking
@@ -9914,6 +10095,10 @@ class MobileRadioIngress:
         return isinstance(self, MobileRadioIngress.DROPPED)
     def is_dropped(self) -> bool:
         return isinstance(self, MobileRadioIngress.DROPPED)
+    def is_NOTIFICATION_WITH_RECEIPT(self) -> bool:
+        return isinstance(self, MobileRadioIngress.NOTIFICATION_WITH_RECEIPT)
+    def is_notification_with_receipt(self) -> bool:
+        return isinstance(self, MobileRadioIngress.NOTIFICATION_WITH_RECEIPT)
 
 
 # Now, a little trick - we make each nested variant class be a subclass of the main
@@ -9933,6 +10118,7 @@ MobileRadioIngress.SECURITY_CHANGED = type("MobileRadioIngress.SECURITY_CHANGED"
 MobileRadioIngress.WRITE_READINESS = type("MobileRadioIngress.WRITE_READINESS", (MobileRadioIngress.WRITE_READINESS, MobileRadioIngress,), {})  # type: ignore
 MobileRadioIngress.RESTORED = type("MobileRadioIngress.RESTORED", (MobileRadioIngress.RESTORED, MobileRadioIngress,), {})  # type: ignore
 MobileRadioIngress.DROPPED = type("MobileRadioIngress.DROPPED", (MobileRadioIngress.DROPPED, MobileRadioIngress,), {})  # type: ignore
+MobileRadioIngress.NOTIFICATION_WITH_RECEIPT = type("MobileRadioIngress.NOTIFICATION_WITH_RECEIPT", (MobileRadioIngress.NOTIFICATION_WITH_RECEIPT, MobileRadioIngress,), {})  # type: ignore
 
 
 
@@ -10012,6 +10198,13 @@ class _UniffiFfiConverterTypeMobileRadioIngress(_UniffiConverterRustBuffer):
                 _UniffiFfiConverterString.read(buf),
                 _UniffiFfiConverterString.read(buf),
             )
+        if variant == 15:
+            return MobileRadioIngress.NOTIFICATION_WITH_RECEIPT(
+                _UniffiFfiConverterTypeMobileInstance.read(buf),
+                _UniffiFfiConverterUInt64.read(buf),
+                _UniffiFfiConverterBytes.read(buf),
+                _UniffiFfiConverterTypeMobileNotificationReceipt.read(buf),
+            )
         raise InternalError("Raw enum value doesn't match any cases")
 
     @staticmethod
@@ -10072,6 +10265,12 @@ class _UniffiFfiConverterTypeMobileRadioIngress(_UniffiConverterRustBuffer):
         if value.is_DROPPED():
             _UniffiFfiConverterString.check_lower(value.ingress_class)
             _UniffiFfiConverterString.check_lower(value.detail)
+            return
+        if value.is_NOTIFICATION_WITH_RECEIPT():
+            _UniffiFfiConverterTypeMobileInstance.check_lower(value.instance)
+            _UniffiFfiConverterUInt64.check_lower(value.epoch)
+            _UniffiFfiConverterBytes.check_lower(value.value)
+            _UniffiFfiConverterTypeMobileNotificationReceipt.check_lower(value.receipt)
             return
         raise ValueError(value)
 
@@ -10134,6 +10333,12 @@ class _UniffiFfiConverterTypeMobileRadioIngress(_UniffiConverterRustBuffer):
             buf.write_i32(14)
             _UniffiFfiConverterString.write(value.ingress_class, buf)
             _UniffiFfiConverterString.write(value.detail, buf)
+        if value.is_NOTIFICATION_WITH_RECEIPT():
+            buf.write_i32(15)
+            _UniffiFfiConverterTypeMobileInstance.write(value.instance, buf)
+            _UniffiFfiConverterUInt64.write(value.epoch, buf)
+            _UniffiFfiConverterBytes.write(value.value, buf)
+            _UniffiFfiConverterTypeMobileNotificationReceipt.write(value.receipt, buf)
 
 
 
@@ -16553,6 +16758,8 @@ class MobileCoreSessionProtocol(typing.Protocol):
         raise NotImplementedError
     def invoke(self, op: str,args_json: str,completion: MobileInvokeCompletion) -> None:
         raise NotImplementedError
+    def native_consumer(self, request_json: str,completion: MobileInvokeCompletion) -> None:
+        raise NotImplementedError
     def negotiate_scan_end_version(self, offered_json: str) -> str:
         raise NotImplementedError
     def negotiate_scan_end_version_qualified(self, offered_json: str) -> str:
@@ -16640,6 +16847,24 @@ class MobileCoreSession(MobileCoreSessionProtocol):
         _uniffi_ffi_result = _uniffi_rust_call_with_error(
             _uniffi_error_converter,
             _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke,
+            *_uniffi_lowered_args,
+        )
+        return _uniffi_lift_return(_uniffi_ffi_result)
+    def native_consumer(self, request_json: str,completion: MobileInvokeCompletion) -> None:
+
+        _UniffiFfiConverterString.check_lower(request_json)
+
+        _UniffiFfiConverterTypeMobileInvokeCompletion.check_lower(completion)
+        _uniffi_lowered_args = (
+            self._uniffi_clone_handle(),
+            _UniffiFfiConverterString.lower(request_json),
+            _UniffiFfiConverterTypeMobileInvokeCompletion.lower(completion),
+        )
+        _uniffi_lift_return = lambda val: None
+        _uniffi_error_converter = None
+        _uniffi_ffi_result = _uniffi_rust_call_with_error(
+            _uniffi_error_converter,
+            _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer,
             *_uniffi_lowered_args,
         )
         return _uniffi_lift_return(_uniffi_ffi_result)
@@ -18317,6 +18542,7 @@ __all__ = [
     "MobileGattCharacteristic",
     "MobileGattService",
     "MobileGattSnapshotIdentity",
+    "MobileNotificationReceipt",
     "MobileOrderedRegistration",
     "MobileOrderedActivation",
     "MobileOrderedFailureV2",

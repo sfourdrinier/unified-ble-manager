@@ -454,10 +454,17 @@ pub enum CoreBluetoothReply {
     Failed(crate::PlatformError),
 }
 
+/// The actor and the reserved source record share the same delegate sample.
+#[derive(Clone, Debug)]
+pub struct CapturedValue {
+    pub bytes: Vec<u8>,
+    pub receipt: crate::api::NotificationReceipt,
+}
+
 #[derive(Debug)]
 pub enum PeripheralEventInternal {
     Disconnected,
-    Notification(AttrKey, AttrKey, Vec<u8>),
+    Notification(AttrKey, AttrKey, CapturedValue),
     NotificationFailed(AttrKey, AttrKey, crate::PlatformError),
     NotificationSourceRetired(AttrKey, AttrKey, tokio::sync::oneshot::Sender<()>),
     ManufacturerData(u16, Vec<u8>, i16),
@@ -673,7 +680,7 @@ impl LegacyFailure {
                 faults.publish(&sender, crate::api::ValueNotification {
                     uuid: route.1.uuid, instance: route.1.instance,
                     service_uuid: route.0.uuid, service_instance: route.0.instance,
-                    value: Vec::new(), source_failure: Some(self.error.clone()), lost_before: 0,
+                    value: Vec::new(), source_failure: Some(self.error.clone()), receipt: None, lost_before: 0,
                 });
             }
         }
@@ -685,7 +692,7 @@ impl Drop for LegacyFailure {
 }
 
 pub(super) enum DeferredPeerCallback {
-    CapturedNotification { route: (AttrKey, AttrKey), data: Vec<u8>, reservation: Option<crate::common::util::SourceValueReservation>, read: CapturedRead, notification: bool },
+    CapturedNotification { route: (AttrKey, AttrKey), data: CapturedValue, reservation: Option<crate::common::util::SourceValueReservation>, read: CapturedRead, notification: bool },
     CapturedValueError { route: (AttrKey, AttrKey), error: crate::PlatformError, reservation: Option<crate::common::util::SourceValueReservation>, read: CapturedReply },
     CapturedNotify { completion: CapturedReply, actor: Option<super::central_delegate::PeerDelegateCallback> },
     Invalidate { source: Option<crate::common::util::SourceValueReservation>, replies: CutReplies },
@@ -946,16 +953,17 @@ impl PeerSourceOwner {
         })
     }
 
-    /// Classify and reserve the value before the delegate hands it to the actor.
+    #[cfg(test)]
     pub(super) fn value(&self, route: (AttrKey, AttrKey), notifying: bool, data: &[u8]) -> bool {
-        self.apply_value(route, notifying, data, false)
+        self.value_with_receipt(route, notifying, data, crate::api::NotificationReceipt::capture())
     }
 
-    fn apply_value(&self, route: (AttrKey, AttrKey), notifying: bool, data: &[u8], replay: bool) -> bool {
+    /// Classify and reserve the value before the delegate hands it to the actor.
+    pub(super) fn value_with_receipt(&self, route: (AttrKey, AttrKey), notifying: bool, data: &[u8], receipt: crate::api::NotificationReceipt) -> bool {
         let _wake_scope = self.faults.defer_wakes();
         use crate::ubm_peer_notification_ingress::CallbackProvenance;
         let mut state = self.waiters.lock().unwrap();
-        if !replay {
+        {
             // Queued effects already own their callback-time waiters and
             // memberships; later callbacks may reserve behind them.
             let bytes = std::mem::size_of::<DeferredPeerCallback>().saturating_add(data.len());
@@ -972,7 +980,7 @@ impl PeerSourceOwner {
                         let value = crate::api::ValueNotification {
                             uuid: route.1.uuid, instance: route.1.instance,
                             service_uuid: route.0.uuid, service_instance: route.0.instance,
-                            value: retained.clone(), source_failure: None, lost_before: 0,
+                            value: retained.clone(), source_failure: None, receipt: Some(receipt), lost_before: 0,
                         };
                         let provenance = if decision.read.is_some() { CallbackProvenance::ReadOrNotification } else if notifying { CallbackProvenance::Notification } else { CallbackProvenance::Unknown };
                         let source_budget = state.reclaim_gate.as_ref().unwrap().remaining_bytes().saturating_sub(retained_bytes);
@@ -992,7 +1000,7 @@ impl PeerSourceOwner {
                     let (prepared_decision, read) = state.prepare_value(route, notifying);
                     debug_assert_eq!(decision, prepared_decision);
                     let exhausted = reservation.as_ref().is_some_and(|reservation| reservation.ordinal_exhausted());
-                    let callback = DeferredPeerCallback::CapturedNotification { route, data: retained, reservation, read: CapturedRead { read, recovery: self.retired_replies.clone() }, notification: decision.notification };
+                    let callback = DeferredPeerCallback::CapturedNotification { route, data: CapturedValue { bytes: retained, receipt }, reservation, read: CapturedRead { read, recovery: self.retired_replies.clone() }, notification: decision.notification };
                     match state.reclaim_gate.as_mut().unwrap().admit(callback, retained_bytes, false) {
                         crate::ubm_reclaim_graph_gate::Admission::Deferred => {
                             if exhausted { state.reclaim_reservation_failure = Some(crate::common::util::SourceGroupError::OrdinalExhausted); state.reclaim_gate.as_mut().unwrap().fail_tail(); self.capture_overflow_locked(&mut state); }
@@ -1025,6 +1033,7 @@ impl PeerSourceOwner {
                     service_instance: route.0.instance,
                     value: data.to_vec(),
                     source_failure: None,
+                    receipt: Some(receipt),
                     lost_before: 0,
                 };
                 let _ = self.faults.publish_source_event_with_provenance(
@@ -1199,7 +1208,7 @@ impl PeerSourceOwner {
                 let reservation = if let Some(generation) = state.generation.filter(|_| !has_read || possible) {
                     let value = crate::api::ValueNotification { uuid: route.1.uuid, instance: route.1.instance,
                         service_uuid: route.0.uuid, service_instance: route.0.instance, value: Vec::new(),
-                        source_failure: Some(error.clone()), lost_before: 0 };
+                        source_failure: Some(error.clone()), receipt: None, lost_before: 0 };
                     let budget = if held { state.reclaim_gate.as_ref().unwrap().remaining_bytes().saturating_sub(bytes) } else { usize::MAX };
                     match self.faults.reserve_source_value_bounded(generation, &value, crate::ubm_peer_notification_ingress::CallbackProvenance::Unknown, budget) {
                         Ok(reservation) => {
@@ -1371,7 +1380,7 @@ impl PeerSourceOwner {
         }
     }
 
-    pub(super) fn release_reclaim(&self, key: &crate::ubm_reclaim_authority::GraphKey, handoff: impl FnMut((AttrKey, AttrKey), Vec<u8>), replay_root: impl FnMut(u64), replay_lifecycle: impl FnMut(super::central_delegate::PeerLifecycle), replay_delegate: impl FnMut(super::central_delegate::PeerDelegateCallback), replay_actor: impl FnMut(super::central_delegate::PeerActorCallback), barrier_arrived: impl FnMut(Option<u64>), on_overflow: impl FnMut(crate::PlatformError)) -> Result<crate::ubm_reclaim_authority::PermitStatus, crate::ubm_reclaim_authority::AuthorityError> {
+    pub(super) fn release_reclaim(&self, key: &crate::ubm_reclaim_authority::GraphKey, handoff: impl FnMut((AttrKey, AttrKey), CapturedValue), replay_root: impl FnMut(u64), replay_lifecycle: impl FnMut(super::central_delegate::PeerLifecycle), replay_delegate: impl FnMut(super::central_delegate::PeerDelegateCallback), replay_actor: impl FnMut(super::central_delegate::PeerActorCallback), barrier_arrived: impl FnMut(Option<u64>), on_overflow: impl FnMut(crate::PlatformError)) -> Result<crate::ubm_reclaim_authority::PermitStatus, crate::ubm_reclaim_authority::AuthorityError> {
         use crate::ubm_reclaim_authority::{AuthorityError, PermitStatus};
         let status = {
             let mut authorities = self.authorities.lock().map_err(|_| AuthorityError::Conflict)?;
@@ -1408,7 +1417,7 @@ impl PeerSourceOwner {
 
     /// Drain one callback at a time outside the peer lock. The caller must
     /// synchronously hand each returned notification to the actor in order.
-    pub(super) fn drain_reclaim_callbacks(&self, mut handoff: impl FnMut((AttrKey, AttrKey), Vec<u8>), mut replay_root: impl FnMut(u64), mut replay_lifecycle: impl FnMut(super::central_delegate::PeerLifecycle), mut replay_delegate: impl FnMut(super::central_delegate::PeerDelegateCallback), mut replay_actor: impl FnMut(super::central_delegate::PeerActorCallback), mut barrier_arrived: impl FnMut(Option<u64>), mut on_overflow: impl FnMut(crate::PlatformError)) -> Result<(), crate::ubm_reclaim_graph_gate::GateError> {
+    pub(super) fn drain_reclaim_callbacks(&self, mut handoff: impl FnMut((AttrKey, AttrKey), CapturedValue), mut replay_root: impl FnMut(u64), mut replay_lifecycle: impl FnMut(super::central_delegate::PeerLifecycle), mut replay_delegate: impl FnMut(super::central_delegate::PeerDelegateCallback), mut replay_actor: impl FnMut(super::central_delegate::PeerActorCallback), mut barrier_arrived: impl FnMut(Option<u64>), mut on_overflow: impl FnMut(crate::PlatformError)) -> Result<(), crate::ubm_reclaim_graph_gate::GateError> {
         use crate::ubm_reclaim_graph_gate::{DrainItem, GateError};
         {
             let mut state = self.waiters.lock().unwrap();
@@ -1432,7 +1441,7 @@ impl PeerSourceOwner {
                 DrainItem::Event(DeferredPeerCallback::CapturedNotification { route, data, reservation, mut read, notification }) => {
                     if let Some(reservation) = reservation { reservation.release(); }
                     if let Some((waiter, provenance)) = read.read.take() {
-                        let (accepted, waker) = waiter.lock().unwrap().try_set_reply_deferred(CoreBluetoothReply::CharacteristicRead(data.clone(), provenance));
+                        let (accepted, waker) = waiter.lock().unwrap().try_set_reply_deferred(CoreBluetoothReply::CharacteristicRead(data.bytes.clone(), provenance));
                         if !accepted { log::warn!("CoreBluetooth reply arrived after terminal completion"); }
                         if let Some(waker) = waker { waker.wake(); }
                     }
@@ -2781,7 +2790,7 @@ impl CoreBluetoothInternal {
         peripheral_uuid: Uuid,
         service_uuid: AttrKey,
         characteristic_uuid: AttrKey,
-        data: Vec<u8>,
+        data: CapturedValue,
     ) {
         if let Some(peripheral) = self.peripherals.get_mut(&peripheral_uuid) {
             if let Err(e) = peripheral
@@ -5201,7 +5210,7 @@ mod peer_source_registry_tests {
             state.read(route, read.get_state_clone());
         }
         delegate.send_peer_event(peer, CentralDelegateEvent::CharacteristicNotified {
-            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: vec![1],
+            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: CapturedValue { bytes: vec![1], receipt: crate::api::NotificationReceipt::capture() },
         });
         let error = failure.await.unwrap();
         assert_eq!(error.code, "callback-ticket-capacity");
@@ -5224,7 +5233,7 @@ mod peer_source_registry_tests {
         old.waiters.lock().unwrap().ready = true;
         let route = (AttrKey { uuid: peer, instance: 1 }, AttrKey { uuid: peer, instance: 2 });
         delegate.send_peer_event(peer, CentralDelegateEvent::CharacteristicNotified {
-            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: vec![1],
+            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: CapturedValue { bytes: vec![1], receipt: crate::api::NotificationReceipt::capture() },
         });
         actor.source_registry.remove_if_current(peer, &old);
         let replacement = actor.source_registry.get_or_create(peer);
@@ -5246,7 +5255,7 @@ mod peer_source_registry_tests {
         let owner = actor.source_registry.get_or_create(peer);
         let route = (AttrKey { uuid: peer, instance: 1 }, AttrKey { uuid: peer, instance: 2 });
         delegate.send_peer_event(peer, CentralDelegateEvent::CharacteristicNotified {
-            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: vec![1],
+            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: CapturedValue { bytes: vec![1], receipt: crate::api::NotificationReceipt::capture() },
         });
         assert_eq!(owner.waiters.lock().unwrap().callback_tickets, 1);
         drop(actor);
@@ -5317,7 +5326,7 @@ mod peer_source_registry_tests {
         }
         let route = (AttrKey { uuid: Uuid::nil(), instance: 1 }, AttrKey { uuid: Uuid::nil(), instance: 2 });
         delegate.send_peer_event(peer, CentralDelegateEvent::CharacteristicNotified {
-            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: vec![1],
+            peripheral_uuid: peer, service_uuid: route.0, characteristic_uuid: route.1, data: CapturedValue { bytes: vec![1], receipt: crate::api::NotificationReceipt::capture() },
         });
         assert_eq!(owner.acquire_reclaim(&binding, first.clone()), Ok(PermitStatus::Busy));
         while owner.waiters.lock().unwrap().callback_tickets != 0 {
@@ -5480,7 +5489,7 @@ mod peer_source_registry_tests {
                     peripheral_uuid: peer,
                     service_uuid: service,
                     characteristic_uuid: characteristic,
-                    data: vec![1],
+                    data: CapturedValue { bytes: vec![1], receipt: crate::api::NotificationReceipt::capture() },
                 },
             );
         }
@@ -5957,7 +5966,7 @@ mod reclaim_callback_fifo_tests {
             gate.release(&key).unwrap();
         }
         let mut delivered = Vec::new();
-        owner.drain_reclaim_callbacks(|_, value| delivered.push(value), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
+        owner.drain_reclaim_callbacks(|_, value| delivered.push(value.bytes), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
         assert_eq!(delivered, vec![vec![1]]);
         assert!(!owner.waiters.lock().unwrap().ready);
     }
@@ -6012,13 +6021,14 @@ mod reclaim_callback_fifo_tests {
             gate.acquire(key.clone()).unwrap();
             state.reclaim_gate = Some(gate);
         }
-        assert!(!owner.value(route(), true, &[9]));
+        let receipt = crate::api::NotificationReceipt::capture();
+        assert!(!owner.value_with_receipt(route(), true, &[9], receipt));
         assert!(owner.admit_lifecycle(PeerLifecycle::Disconnected));
         assert_eq!(consumer.poll(), Poll::Empty);
         owner.faults.start_source_generation(2).unwrap();
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
-        owner.drain_reclaim_callbacks(|_, _| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
-        assert!(matches!(consumer.poll(), Poll::Record(IngressRecord::Value { membership, .. }) if membership == member));
+        owner.drain_reclaim_callbacks(|_, captured| assert_eq!(captured.receipt, receipt), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
+        assert!(matches!(consumer.poll(), Poll::Record(IngressRecord::Value { membership, value, .. }) if membership == member && value.receipt == Some(receipt)));
         assert!(matches!(consumer.poll(), Poll::Record(IngressRecord::Terminal { reason: TerminalReason::Closed { tail_uncertain: true }, .. })));
     }
 
@@ -6249,6 +6259,7 @@ mod reclaim_callback_fifo_tests {
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
         let order = std::cell::RefCell::new(Vec::new());
         owner.drain_reclaim_callbacks(|_, value| {
+            let value = value.bytes;
             assert_eq!(value, [1]);
             order.borrow_mut().push("value");
             assert!(owner.admit_lifecycle(PeerLifecycle::ServicesModified));
@@ -6607,7 +6618,7 @@ mod reclaim_callback_fifo_tests {
         assert!(!owner.value(route(), true, &[3]));
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
         let mut delivered = Vec::new();
-        owner.drain_reclaim_callbacks(|_, value| delivered.push(value), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
+        owner.drain_reclaim_callbacks(|_, value| delivered.push(value.bytes), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
         assert!(check.called.load(Ordering::SeqCst));
         assert_eq!(delivered, vec![vec![3], vec![4]]);
         assert!(matches!(read.as_mut().poll(&mut Context::from_waker(&waker)), std::task::Poll::Ready(CoreBluetoothReply::CharacteristicRead(value, _)) if value == vec![3]));
@@ -6663,6 +6674,7 @@ mod reclaim_callback_fifo_tests {
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
         let mut delivered = Vec::new();
         owner.drain_reclaim_callbacks(|_, value| {
+            let value = value.bytes;
             delivered.push(value);
             assert_eq!(owner.drain_reclaim_callbacks(|_, _| panic!("nested handoff"), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}), Err(GateError::Busy));
         }, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();
@@ -6739,6 +6751,7 @@ mod reclaim_callback_fifo_tests {
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
         let mut delivered = Vec::new();
         owner.drain_reclaim_callbacks(|_, value| {
+            let value = value.bytes;
             assert!(owner.waiters.try_lock().is_ok());
             delivered.push(value);
         }, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}).unwrap();

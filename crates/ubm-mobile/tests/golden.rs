@@ -262,6 +262,7 @@ fn responder(request: &RadioRequest) -> Reply {
 
 fn hr(epoch: u64, value: &[u8]) -> RadioIngress {
     RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.to_owned(),
             service_uuid: HR_SERVICE.to_owned(),

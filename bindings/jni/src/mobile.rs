@@ -1,3 +1,4 @@
+// bindings/jni/src/mobile.rs
 //! JNI facade of the process-owned mobile owner (`ubm-mobile`), class
 //! `com.ubm.core.MobileCoreBridge` (see its Java doc for the frozen shape).
 //!
@@ -2988,6 +2989,53 @@ pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeOpenSessionForBi
         .resolve_with::<ThrowMobile, _>(|| "mobile.session.open")
 }
 
+/// Application-owned sessions release their own background leases in dispose.
+/// Never borrow a React context scope, even when one is connected to this host.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeOpenConsumerSessionForBinding<
+    'caller,
+>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    binding: jlong,
+    owner: JString<'caller>,
+    expected_wire_revision: JString<'caller>,
+) -> jstring {
+    const OP: &str = "mobile.session.open-native";
+    unowned_env
+        .with_env(|env| -> MobileResult<jstring> {
+            let host = binding_host(binding).ok_or_else(|| invalid(OP, "unknown binding"))?;
+            let (_, record) = host.admit_session(
+                &read_text(env, &owner, OP)?,
+                &read_text(env, &expected_wire_revision, OP)?,
+                &ubm_build_identity_json(contract_revision()),
+            )?;
+            Ok(env.new_string(record)?.into_raw())
+        })
+        .resolve_with::<ThrowMobile, _>(|| OP)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeConsumerForBinding<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    binding: jlong,
+    session_id: jlong,
+    request_json: JString<'caller>,
+    callback: JObject<'caller>,
+) {
+    const OP: &str = "mobile.session.native-consumer";
+    unowned_env
+        .with_env(|env| -> MobileResult<()> {
+            let host = binding_host(binding).ok_or_else(|| invalid(OP, "unknown binding"))?;
+            let session = session_from_host(&host, session_id, OP)?;
+            let request = read_text(env, &request_json, OP)?;
+            session.native_consumer(&request, continuation_callback(env, &callback, OP)?);
+            Ok(())
+        })
+        .resolve_with::<ThrowMobile, _>(|| OP)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeReleaseBackgroundScopeForBinding<
     'caller,
@@ -4322,6 +4370,26 @@ fn ordered_field<'a>(
         jni::signature::FieldSignature::from(&signature),
     )?)
 }
+fn notification_receipt(
+    env: &mut Env,
+    obj: &JObject,
+    op: &'static str,
+) -> MobileResult<ubm_core::central::NotificationReceipt> {
+    if obj.as_raw().is_null() {
+        return Err(invalid(op, "missing notification receipt"));
+    }
+    let clock = ordered_field(env, obj, "clockId", "Ljava/lang/String;")?.l()?;
+    let clock = env.cast_local::<JString>(clock)?;
+    let receipt = ubm_core::central::NotificationReceipt {
+        received_at_utc_ms: ordered_field(env, obj, "receivedAtUtcMs", "D")?.d()?,
+        received_at_monotonic_ms: ordered_field(env, obj, "receivedAtMonotonicMs", "D")?.d()?,
+        clock_id: read_text(env, &clock, op)?,
+    };
+    if !receipt.is_valid() {
+        return Err(invalid(op, "invalid notification receipt"));
+    }
+    Ok(receipt)
+}
 fn ordered_text(env: &mut Env, obj: &JObject, name: &str) -> MobileResult<Option<String>> {
     let value = ordered_field(env, obj, name, "Ljava/lang/String;")?.l()?;
     let value = env.cast_local::<JString>(value)?;
@@ -4450,10 +4518,22 @@ fn ordered_record(env: &mut Env, obj: &JObject) -> MobileResult<ubm_mobile::Orde
                 "unknown" => ObservedDelivery::Unknown,
                 _ => return Err(invalid(ORDERED_OP, "invalid delivery")),
             };
+            let receipt = ordered_field(
+                env,
+                obj,
+                "receipt",
+                "Lcom/ubm/core/MobileCoreBridge$NotificationReceipt;",
+            )?
+            .l()?;
             R::Value {
                 member,
                 ordinal,
                 value,
+                receipt: if receipt.as_raw().is_null() {
+                    None
+                } else {
+                    Some(notification_receipt(env, &receipt, ORDERED_OP)?)
+                },
                 provenance,
                 delivery,
             }
@@ -5831,10 +5911,10 @@ ingress_native!(
 );
 
 ingress_native!(
-    Java_com_ubm_core_MobileCoreBridge_nativeIngestNotification,
-    Java_com_ubm_core_MobileCoreBridge_nativeIngestNotificationForBinding,
+    Java_com_ubm_core_MobileCoreBridge_nativeIngestNotificationWithReceipt,
+    Java_com_ubm_core_MobileCoreBridge_nativeIngestNotificationWithReceiptForBinding,
     "mobile.ingest.notification",
-    (peer_id: JString<'caller>, service_uuid: JString<'caller>, service_occurrence: jlong, characteristic_uuid: JString<'caller>, characteristic_occurrence: jlong, epoch: jlong, value: JByteArray<'caller>),
+    (peer_id: JString<'caller>, service_uuid: JString<'caller>, service_occurrence: jlong, characteristic_uuid: JString<'caller>, characteristic_occurrence: jlong, epoch: jlong, value: JByteArray<'caller>, receipt: JObject<'caller>),
     |env| {
         const OP: &str = "mobile.ingest.notification";
         Ok(RadioIngress::Notification {
@@ -5849,6 +5929,7 @@ ingress_native!(
             )?,
             epoch: epoch_from_jlong(epoch),
             value: read_bytes(env, &value, OP)?,
+            receipt: Some(notification_receipt(env, &receipt, OP)?),
         })
     }
 );

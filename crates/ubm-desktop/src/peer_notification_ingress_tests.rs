@@ -126,6 +126,7 @@ mod mapping_tests {
             service_instance: 0,
             value: vec![1],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         ingress
@@ -150,7 +151,7 @@ mod mapping_tests {
             panic!("value expected")
         };
         assert!(
-            matches!(map_record(&members, record), Some(MappedRecord::Value { target, provenance: CallbackProvenance::ReadOrNotification, .. }) if target.epoch == 4)
+            matches!(map_record(&members, record), Some(MappedRecord::Value { target, provenance: ubm_core::central::NotificationProvenance::ReadOrNotification, .. }) if target.epoch == 4)
         );
         let Poll::Record(record) = ingress.poll() else {
             panic!("loss expected")
@@ -200,6 +201,7 @@ mod pump_tests {
             service_instance: 0,
             value: vec![byte],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         })
     }
@@ -665,11 +667,39 @@ mod pump_tests {
             Some(RadioEvent::PeerNotificationSourceStarted { .. })
         ));
         drop(received);
-        source.admit(8, Some(membership), value(1, 42)).unwrap();
+        let NotificationEvent::Value(mut first) = value(1, 42) else {
+            panic!("expected a value");
+        };
+        let captured = btleplug::api::NotificationReceipt::capture();
+        first.receipt = Some(captured);
+        source
+            .admit(8, Some(membership), NotificationEvent::Value(first))
+            .unwrap();
         assert!(task.await.unwrap().is_err());
-        assert!(
-            matches!(registry.lock().unwrap().poll(9).unwrap(), CollectionPoll::Record(Record::Value { ordinal: 1, value, .. }) if value == [42])
+        let CollectionPoll::Record(Record::Value {
+            ordinal: 1,
+            value: bytes,
+            receipt: Some(original),
+            ..
+        }) = registry.lock().unwrap().poll(9).unwrap()
+        else {
+            panic!("the first admission must preserve the callback receipt");
+        };
+        assert_eq!(bytes, [42]);
+        assert_eq!(
+            original.received_at_utc_ms,
+            captured
+                .utc
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64()
+                * 1000.0
         );
+        assert_eq!(
+            original.received_at_monotonic_ms,
+            captured.monotonic.as_secs_f64() * 1000.0
+        );
+        assert!(!original.clock_id.is_empty());
         let (sender, mut received) = mpsc::channel(8);
         let task = tokio::spawn(pump_group(
             "peer".into(),
@@ -690,7 +720,7 @@ mod pump_tests {
             Some(RadioEvent::PeerNotificationSourceStarted { .. })
         ));
         assert!(
-            matches!(received.recv().await, Some(RadioEvent::NotificationWithProvenance { value, .. }) if value == [42])
+            matches!(received.recv().await, Some(RadioEvent::NotificationWithProvenance { value, receipt: Some(replayed), .. }) if value == [42] && replayed == original)
         );
         assert!(matches!(
             registry.lock().unwrap().poll(9).unwrap(),
@@ -699,10 +729,10 @@ mod pump_tests {
         assert!(source.peek_transfer().is_none());
         source.admit(8, Some(membership), value(1, 42)).unwrap();
         assert!(
-            matches!(received.recv().await, Some(RadioEvent::NotificationWithProvenance { value, .. }) if value == [42])
+            matches!(received.recv().await, Some(RadioEvent::NotificationWithProvenance { value, receipt: None, .. }) if value == [42])
         );
         assert!(
-            matches!(registry.lock().unwrap().poll(9).unwrap(), CollectionPoll::Record(Record::Value { ordinal: 2, value, .. }) if value == [42])
+            matches!(registry.lock().unwrap().poll(9).unwrap(), CollectionPoll::Record(Record::Value { ordinal: 2, value, receipt: None, .. }) if value == [42])
         );
         task.abort();
     }
@@ -1223,6 +1253,7 @@ async fn pump_updates_collection_before_characteristic_fanout() {
                 service_instance: 0,
                 value: vec![42],
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             }),
             CallbackProvenance::ReadOrNotification,
@@ -1342,6 +1373,8 @@ async fn pump_holds_source_transfer_until_pressured_recipients_accept() {
         receiver.recv().await,
         Some(RadioEvent::PeerNotificationSourceStarted { .. })
     ));
+    let captured = btleplug::api::NotificationReceipt::capture();
+    let expected = native_receipt(captured);
     ingress
         .admit_with_provenance(
             8,
@@ -1353,6 +1386,7 @@ async fn pump_holds_source_transfer_until_pressured_recipients_accept() {
                 service_instance: 0,
                 value: vec![1, 2],
                 source_failure: None,
+                receipt: Some(captured),
                 lost_before: 0,
             }),
             CallbackProvenance::Notification,
@@ -1362,7 +1396,7 @@ async fn pump_holds_source_transfer_until_pressured_recipients_accept() {
         loop {
             if matches!(
                 registry.lock().unwrap().poll(10).unwrap(),
-                CollectionPoll::Record(Record::Value { ordinal: 1, .. })
+                CollectionPoll::Record(Record::Value { ordinal: 1, receipt: Some(receipt), .. }) if receipt == expected
             ) {
                 break;
             }
@@ -1388,10 +1422,10 @@ async fn pump_holds_source_transfer_until_pressured_recipients_accept() {
         })
         .unwrap();
     assert!(
-        matches!(tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv()).await.unwrap(), Some(RadioEvent::NotificationWithProvenance { value, .. }) if value == [1, 2])
+        matches!(tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv()).await.unwrap(), Some(RadioEvent::NotificationWithProvenance { value, receipt: Some(receipt), .. }) if value == [1, 2] && receipt == expected)
     );
     assert!(
-        matches!(registry.lock().unwrap().poll(9).unwrap(), CollectionPoll::Record(Record::Value { ordinal: 1, value, .. }) if value == [1, 2])
+        matches!(registry.lock().unwrap().poll(9).unwrap(), CollectionPoll::Record(Record::Value { ordinal: 1, value, receipt: Some(receipt), .. }) if value == [1, 2] && receipt == expected)
     );
     assert!(matches!(
         registry.lock().unwrap().poll(10).unwrap(),
@@ -1479,6 +1513,7 @@ async fn source_accepted_value_precedes_close_even_when_the_pump_is_delayed() {
                 service_instance: 0,
                 value: vec![42],
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             }),
             CallbackProvenance::Notification,
@@ -1631,6 +1666,7 @@ async fn pump_mapping_failure_retains_rejected_value_bytes() {
                 service_instance: 0,
                 value: vec![1, 2, 3],
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             }),
         )

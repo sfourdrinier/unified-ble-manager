@@ -26,6 +26,7 @@ use ubm_mobile::{
 };
 
 use crate::build_identity::ubm_build_identity_json;
+use crate::MobileNotificationReceipt;
 fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -434,6 +435,14 @@ pub enum MobileOrderedRecord {
         code: String,
         detail: String,
     },
+    ValueWithReceipt {
+        member: MobileOrderedRegistration,
+        ordinal: u64,
+        value: Vec<u8>,
+        delivery: String,
+        provenance: String,
+        receipt: MobileNotificationReceipt,
+    },
 }
 
 fn ordered_loss(
@@ -483,6 +492,45 @@ fn ordered_rejected(value: MobileOrderedRejected) -> Result<OrderedRejected, Str
         }
     })
 }
+fn checked_receipt(
+    receipt: MobileNotificationReceipt,
+) -> Result<MobileNotificationReceipt, String> {
+    if !receipt.is_valid() {
+        return Err("invalid native notification receipt".into());
+    }
+    Ok(receipt)
+}
+
+fn ordered_value(
+    member: MobileOrderedRegistration,
+    ordinal: u64,
+    value: Vec<u8>,
+    delivery: String,
+    provenance: String,
+    receipt: Option<MobileNotificationReceipt>,
+) -> Result<OrderedRecord, String> {
+    let delivery = match delivery.as_str() {
+        "notification" => ObservedDelivery::Notification,
+        "indication" => ObservedDelivery::Indication,
+        "unknown" => ObservedDelivery::Unknown,
+        _ => return Err("invalid ordered delivery".into()),
+    };
+    let provenance = match provenance.as_str() {
+        "notification" => OrderedProvenance::Notification,
+        "read-or-notification" => OrderedProvenance::ReadOrNotification,
+        "unknown" => OrderedProvenance::Unknown,
+        _ => return Err("invalid ordered provenance".into()),
+    };
+    Ok(OrderedRecord::Value {
+        member: member.into(),
+        ordinal,
+        value,
+        delivery,
+        provenance,
+        receipt,
+    })
+}
+
 fn ordered_record(value: MobileOrderedRecord) -> Result<OrderedRecord, String> {
     Ok(match value {
         MobileOrderedRecord::Value {
@@ -491,27 +539,22 @@ fn ordered_record(value: MobileOrderedRecord) -> Result<OrderedRecord, String> {
             value,
             delivery,
             provenance,
-        } => {
-            let delivery = match delivery.as_str() {
-                "notification" => ObservedDelivery::Notification,
-                "indication" => ObservedDelivery::Indication,
-                "unknown" => ObservedDelivery::Unknown,
-                _ => return Err("invalid ordered delivery".into()),
-            };
-            let provenance = match provenance.as_str() {
-                "notification" => OrderedProvenance::Notification,
-                "read-or-notification" => OrderedProvenance::ReadOrNotification,
-                "unknown" => OrderedProvenance::Unknown,
-                _ => return Err("invalid ordered provenance".into()),
-            };
-            OrderedRecord::Value {
-                member: member.into(),
-                ordinal,
-                value,
-                delivery,
-                provenance,
-            }
-        }
+        } => ordered_value(member, ordinal, value, delivery, provenance, None)?,
+        MobileOrderedRecord::ValueWithReceipt {
+            member,
+            ordinal,
+            value,
+            delivery,
+            provenance,
+            receipt,
+        } => ordered_value(
+            member,
+            ordinal,
+            value,
+            delivery,
+            provenance,
+            Some(checked_receipt(receipt)?),
+        )?,
         MobileOrderedRecord::Loss {
             scope,
             member_id,
@@ -2527,12 +2570,19 @@ pub enum MobileRadioIngress {
         ingress_class: String,
         detail: String,
     },
+    NotificationWithReceipt {
+        instance: MobileInstance,
+        epoch: u64,
+        value: Vec<u8>,
+        receipt: MobileNotificationReceipt,
+    },
 }
 
 fn class_of(ingress: &MobileRadioIngress) -> IngressClass {
     match ingress {
         MobileRadioIngress::Advertisement { .. } => IngressClass::Advertisement,
-        MobileRadioIngress::Notification { .. } => IngressClass::Notification,
+        MobileRadioIngress::Notification { .. }
+        | MobileRadioIngress::NotificationWithReceipt { .. } => IngressClass::Notification,
         _ => IngressClass::Control,
     }
 }
@@ -2620,6 +2670,18 @@ pub fn ingress(value: MobileRadioIngress) -> Result<RadioIngress, String> {
             instance: instance.into(),
             epoch,
             value,
+            receipt: None,
+        },
+        MobileRadioIngress::NotificationWithReceipt {
+            instance,
+            epoch,
+            value,
+            receipt,
+        } => RadioIngress::Notification {
+            instance: instance.into(),
+            epoch,
+            value,
+            receipt: Some(checked_receipt(receipt)?),
         },
         MobileRadioIngress::NotificationSourceFailed {
             version,
@@ -4976,6 +5038,18 @@ impl MobileCoreSession {
         );
     }
 
+    /// Native session only. This is deliberately outside the bridge op table.
+    pub fn native_consumer(
+        &self,
+        request_json: String,
+        completion: Box<dyn MobileInvokeCompletion>,
+    ) {
+        self.session.native_consumer(
+            &request_json,
+            Box::new(move |envelope| completion.complete(envelope)),
+        );
+    }
+
     pub fn invoke(
         &self,
         op: String,
@@ -5397,6 +5471,45 @@ mod tests {
     }
 
     #[test]
+    fn ordered_value_preserves_native_receipt_through_uniffi() {
+        let receipt = MobileNotificationReceipt {
+            received_at_utc_ms: 1_770_000_000_123.25,
+            received_at_monotonic_ms: 73.125,
+            clock_id: "test-clock".into(),
+        };
+        let record = |receipt| MobileOrderedRecord::ValueWithReceipt {
+            member: MobileOrderedRegistration {
+                member_id: 1,
+                source_member: 2,
+                epoch: 3,
+            },
+            ordinal: 7,
+            value: vec![42],
+            delivery: "unknown".into(),
+            provenance: "read-or-notification".into(),
+            receipt,
+        };
+        let mut bytes = Vec::new();
+        <MobileOrderedRecord as uniffi::FfiConverter<crate::UniFfiTag>>::write(
+            record(receipt.clone()),
+            &mut bytes,
+        );
+        let decoded = <MobileOrderedRecord as uniffi::FfiConverter<crate::UniFfiTag>>::try_read(
+            &mut bytes.as_slice(),
+        )
+        .unwrap();
+        assert!(matches!(
+            ordered_record(decoded).unwrap(),
+            OrderedRecord::Value { receipt: Some(observed), provenance: OrderedProvenance::ReadOrNotification, .. } if observed == receipt
+        ));
+        assert!(ordered_record(record(MobileNotificationReceipt {
+            received_at_monotonic_ms: f64::NAN,
+            ..receipt
+        }))
+        .is_err());
+    }
+
+    #[test]
     fn ordered_uniffi_codec_preserves_u64_and_scoped_failure() {
         let member = MobileOrderedRegistration {
             member_id: 3,
@@ -5440,7 +5553,7 @@ mod tests {
         .unwrap();
         assert_eq!(decoded, value);
         assert!(
-            matches!(completion(decoded), Ok(RadioCompletion::OrderedRecords { batch_id: Some(u64::MAX), records }) if matches!(&records[0], OrderedRecord::Value { ordinal: u64::MAX, .. }) && matches!(&records[1], OrderedRecord::Marker { marker_id: u64::MAX, ordinal } if *ordinal == u64::MAX - 1) && matches!(&records[2], OrderedRecord::Terminal { failure_member: Some(member), rejected: Some(OrderedRejected::Marker { marker_id: u64::MAX }), .. } if member.source_member == u64::MAX))
+            matches!(completion(decoded), Ok(RadioCompletion::OrderedRecords { batch_id: Some(u64::MAX), records }) if matches!(&records[0], OrderedRecord::Value { ordinal: u64::MAX, receipt: None, .. }) && matches!(&records[1], OrderedRecord::Marker { marker_id: u64::MAX, ordinal } if *ordinal == u64::MAX - 1) && matches!(&records[2], OrderedRecord::Terminal { failure_member: Some(member), rejected: Some(OrderedRejected::Marker { marker_id: u64::MAX }), .. } if member.source_member == u64::MAX))
         );
     }
 
