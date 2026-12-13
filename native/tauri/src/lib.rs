@@ -23,6 +23,20 @@ pub use ubm_desktop::boundary::BluezConnectionPolicy;
 pub use ubm_desktop::continuation::envelope as native_continuation_envelope;
 pub use wire::{IpcEventSink, IpcValue, ATTACH_REQUEST_KIND};
 
+// These inputs belong to the TypeScript test suite and the example app.
+// Load them only in their cross-project tests so the packaged crate can
+// compile and run its own tests without shipping either project.
+#[cfg(test)]
+fn repository_fixture<T: serde::de::DeserializeOwned>(relative: &str) -> T {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative);
+    let bytes =
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_slice(&bytes)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
+}
+
 /// Full frontend command used by `unified-ble-manager/tauri`.
 pub const PLUGIN_COMMAND: &str = "plugin:unified-ble-manager|invoke";
 
