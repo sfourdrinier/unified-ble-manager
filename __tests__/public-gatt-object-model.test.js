@@ -313,6 +313,12 @@ describe('stable public GATT object model (PR3 TDD)', () => {
     expect(failedSetup.observations).toMatchObject([{ kind: 'value', value: new Uint8Array([8]) }])
     await expect(failedSetup.close()).rejects.toMatchObject({ code: 'platform.failure' })
 
+    item.receipt.clockId = ' '
+    expect(failedSetup.observations[0].receipt.clockId).toBe('native-clock')
+    await expect(failedSetup.stream[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+      code: 'protocol.malformed'
+    })
+
     const malformedItem = await createPublicGattDatabase({
       snapshot: async () => orderedPublicGattSnapshot(), monotonicNow: () => 0,
       subscribeOrdered: async members => ({ state: 'ready', members: members.map(member => ({ ...member, requestedDelivery: member.deliveryMode, effectiveDelivery: 'notification' })), stream: { ...stream, [Symbol.asyncIterator]: () => ({ next: async () => ({ done: false, value: { kind: 'bogus' } }) }) } })
@@ -795,12 +801,12 @@ describe('stable public GATT object model (PR3 TDD)', () => {
     await expect(settle(fixture, manager.destroy())).resolves.toMatchObject({ state: 'released' })
   })
 
-  test('public notification values retain and freeze native receipt metadata', async () => {
+  test.each(['native', 'device'])('public notification values validate the receipt origin (%s)', async origin => {
     const receipt = {
       receivedAtUtcMs: -0.5,
       receivedAtMonotonicMs: 42.25,
       clockId: 'native-ingress-test',
-      origin: 'native'
+      origin
     }
     const { fixture, manager } = await createPublicFixture(undefined, undefined, receipt)
     const { connection, database } = await connectAndDiscover(fixture, manager)
@@ -816,9 +822,13 @@ describe('stable public GATT object model (PR3 TDD)', () => {
       },
       new Uint8Array([0x2a])
     )
-    const item = await next
-    expect(item.value.value.receipt).toEqual(receipt)
-    expect(Object.isFrozen(item.value.value.receipt)).toBe(true)
+    if (origin === 'native') {
+      const item = await next
+      expect(item.value.value.receipt).toEqual(receipt)
+      expect(Object.isFrozen(item.value.value.receipt)).toBe(true)
+    } else {
+      await expect(next).rejects.toMatchObject({ code: 'protocol.malformed' })
+    }
     await settle(fixture, subscription.remove())
     await settle(fixture, connection.release())
     await settle(fixture, manager.destroy())

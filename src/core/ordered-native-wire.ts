@@ -6,6 +6,7 @@ import {
   contractError,
   snapshotPlatformMetadataEntries
 } from '../backend-contract/errors'
+import { notificationReceiptFields } from '../backend-contract/gatt'
 import { byteLimit, ownBytes } from '../backend-contract/primitives'
 import { isCanonicalIngressOrdinal } from './ordered-notification-contract'
 import { parseOrderedRecordingFailure } from './ordered-recording'
@@ -455,6 +456,7 @@ export function decodeOrderedNativeItem(
     ordinal,
     value: ownBytes(new Uint8Array(input.bytes), byteLimit(context.byteCapacity)),
     delivery: input.delivery,
-    provenance: input.provenance
+    provenance: input.provenance,
+    ...notificationReceiptFields(input.receipt, malformed)
   }
 }

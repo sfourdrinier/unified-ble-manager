@@ -2504,6 +2504,7 @@ mod marker_tests {
                     service_instance: 0,
                     value: vec![1, 2, 3],
                     source_failure: None,
+                    receipt: None,
                     lost_before: 0,
                 }),
             )
@@ -2573,6 +2574,7 @@ mod reservation_tests {
             service_instance: route.service_instance,
             value: bytes.to_vec(),
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         }
     }

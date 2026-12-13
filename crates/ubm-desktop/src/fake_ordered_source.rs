@@ -45,6 +45,7 @@ pub(super) enum FakeRecord {
         u64,
         Vec<u8>,
         ubm_core::central::NotificationProvenance,
+        Option<ubm_core::central::NotificationReceipt>,
     ),
     Loss(Vec<Membership>, Option<u64>),
 }
@@ -120,7 +121,7 @@ impl FakeOrderedSource {
             return false;
         };
         let size = |r: &FakeRecord| match r {
-            FakeRecord::Value(_, _, v, _) => v.len(),
+            FakeRecord::Value(_, _, v, ..) => v.len(),
             FakeRecord::Loss(_, _) => 0,
         };
         if queue.len() >= max_records
@@ -395,6 +396,7 @@ impl FakeRadio {
             epoch,
             value,
             provenance,
+            receipt,
         ) = match event {
             RadioEvent::Notification {
                 peer_id,
@@ -413,6 +415,7 @@ impl FakeRadio {
                 *epoch,
                 value,
                 NotificationProvenance::Unknown,
+                None,
             ),
             RadioEvent::NotificationWithProvenance {
                 peer_id,
@@ -423,6 +426,7 @@ impl FakeRadio {
                 epoch,
                 value,
                 provenance,
+                receipt,
                 ..
             } => (
                 peer_id,
@@ -433,6 +437,7 @@ impl FakeRadio {
                 *epoch,
                 value,
                 *provenance,
+                receipt.as_ref(),
             ),
             RadioEvent::NotificationWithReceipt {
                 peer_id,
@@ -442,7 +447,7 @@ impl FakeRadio {
                 characteristic_occurrence,
                 epoch,
                 value,
-                ..
+                receipt,
             } => (
                 peer_id,
                 service_uuid,
@@ -452,6 +457,7 @@ impl FakeRadio {
                 *epoch,
                 value,
                 NotificationProvenance::Unknown,
+                Some(receipt),
             ),
             _ => return Ok(()),
         };
@@ -532,7 +538,7 @@ impl FakeRadio {
             if state.buffered.contains_key(&group) {
                 if !state.buffer_record(
                     group,
-                    FakeRecord::Value(m, ordinal, value.clone(), provenance),
+                    FakeRecord::Value(m, ordinal, value.clone(), provenance, receipt.cloned()),
                 ) {
                     state.fail_buffer(
                         group,
@@ -547,6 +553,7 @@ impl FakeRadio {
                     group,
                     &source,
                     ubm_core::ordered_notifications::RetainedRecord::Value {
+                        receipt: receipt.cloned(),
                         membership: m,
                         ordinal,
                         value: value.clone(),

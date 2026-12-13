@@ -23,6 +23,7 @@ const status = JSON.stringify({
 const initialStatus = JSON.stringify({ ...JSON.parse(status), sourceGeneration: null })
 
 test('shared IPC client decodes retained native wire with explicit acknowledgements', async () => {
+  const receipt = { receivedAtUtcMs: 1234.25, receivedAtMonotonicMs: 42.5, clockId: 'native-clock', origin: 'native' }
   const source = (async function* () {
     yield {
       kind: 'value',
@@ -30,6 +31,7 @@ test('shared IPC client decodes retained native wire with explicit acknowledgeme
       sourceMembership: { member: '0', epoch: '18446744073709551615' },
       ordinal: '18446744073709551615',
       bytes: [0, 255],
+      receipt,
       delivery: 'notification',
       provenance: 'notification'
     }
@@ -126,6 +128,7 @@ test('shared IPC client decodes retained native wire with explicit acknowledgeme
       collectionId: '7',
       sourceGeneration: { kind: 'counter', value: '18446744073709551615' },
       ordinal: '18446744073709551615',
+      receipt,
       value: Uint8Array.of(0, 255)
     }
   })
@@ -135,6 +138,29 @@ test('shared IPC client decodes retained native wire with explicit acknowledgeme
     calls.filter(call => call.command === 'gatt.ordered.next').some(call => call.payload.ackDeliveryId === '1')
   ).toBe(true)
   await expect(setup.stream.close()).resolves.toMatchObject({ group: { state: 'released' } })
+})
+
+test('public IPC owns the receipt independently of the wire payload and rejects malformed replay', () => {
+  const { orderedWireRecord } = require('../../src/ipc/ordered-wire')
+  const { decodeOrderedItem } = require('../../src/ipc/ordered-codec')
+  const receipt = { receivedAtUtcMs: -0.5, receivedAtMonotonicMs: 0.25, clockId: 'clock', origin: 'native' }
+  const payload = orderedWireRecord({
+    kind: 'value',
+    collectionId: '4',
+    connectionGeneration: 'c',
+    databaseGeneration: 'd',
+    memberId: 'A',
+    ordinal: '5',
+    value: Uint8Array.of(42),
+    delivery: 'notification',
+    provenance: 'notification',
+    receipt
+  })
+  const item = decodeOrderedItem(payload)
+  expect(item.receipt).toEqual(receipt)
+  expect(item.receipt).not.toBe(payload.receipt)
+  expect(Object.isFrozen(item.receipt)).toBe(true)
+  expect(() => decodeOrderedItem({ ...payload, receipt: { ...receipt, origin: 'renderer' } })).toThrow()
 })
 
 test('public IPC marker and terminal rejection preserve exact identity', () => {

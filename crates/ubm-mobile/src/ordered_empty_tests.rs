@@ -441,6 +441,7 @@ async fn one_group_admission_failure_does_not_stop_another_group() {
             Reply::Now(RadioCompletion::OrderedRecords {
                 batch_id: Some(7),
                 records: vec![OrderedRecord::Value {
+                    receipt: None,
                     member: crate::OrderedRegistration {
                         member_id: 1,
                         source_member: 1,

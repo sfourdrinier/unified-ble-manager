@@ -10,6 +10,7 @@ use dbus::nonblock::stdintf::org_freedesktop_dbus::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 /// Closure is terminal; the upstream tail cannot be proven complete.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,16 +24,17 @@ pub enum PeerObserverClose {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PeerObserverEvent {
-    Event(BluetoothEvent),
+    /// D-Bus callback time travels with its value through reentrant delivery.
+    Event(BluetoothEvent, Option<(SystemTime, Instant)>),
     GattGraphChanged,
     Closed(PeerObserverClose),
 }
 
 pub fn event_bytes(event: &PeerObserverEvent) -> usize {
-    let PeerObserverEvent::Event(event) = event else {
+    let PeerObserverEvent::Event(event, _) = event else {
         return 0;
     };
-    let fixed = std::mem::size_of::<BluetoothEvent>();
+    let fixed = std::mem::size_of::<PeerObserverEvent>();
     match event {
         BluetoothEvent::Adapter { id, .. } => fixed.saturating_add(id.to_string().len()),
         BluetoothEvent::Characteristic {
@@ -93,7 +95,7 @@ impl Entry {
             let bytes = event_bytes(&event);
             if matches!(
                 event,
-                PeerObserverEvent::Event(_) | PeerObserverEvent::GattGraphChanged
+                PeerObserverEvent::Event(_, _) | PeerObserverEvent::GattGraphChanged
             ) && (delivery.queue.len() >= delivery.max_records
                 || bytes > delivery.max_bytes.saturating_sub(delivery.queued_bytes))
             {
@@ -199,7 +201,13 @@ impl PeerObservers {
         Ok(id)
     }
 
-    fn dispatch(&self, device: &DeviceId, id: u64, events: Vec<BluetoothEvent>) -> bool {
+    fn dispatch(
+        &self,
+        device: &DeviceId,
+        id: u64,
+        events: Vec<BluetoothEvent>,
+        receipt: Option<(SystemTime, Instant)>,
+    ) -> bool {
         let mut state = self.0.lock().expect("peer observer lock poisoned");
         let Some(entry) = state
             .peers
@@ -210,7 +218,10 @@ impl PeerObservers {
             return false;
         };
         let disconnected = events.iter().any(|event| matches!(event, BluetoothEvent::Device { id, event: DeviceEvent::Connected { connected: false } } if id == device));
-        let mut events: Vec<_> = events.into_iter().map(PeerObserverEvent::Event).collect();
+        let mut events: Vec<_> = events
+            .into_iter()
+            .map(|event| PeerObserverEvent::Event(event, receipt))
+            .collect();
         if disconnected {
             state.peers.remove(device);
             events.push(PeerObserverEvent::Closed(PeerObserverClose::Disconnected));
@@ -371,7 +382,12 @@ impl Drop for PeerObserverLease {
 }
 
 impl PeerObservers {
-    fn dispatch_message(&self, sender: &str, events: Vec<BluetoothEvent>) {
+    fn dispatch_message(
+        &self,
+        sender: &str,
+        receipt: Option<(SystemTime, Instant)>,
+        events: Vec<BluetoothEvent>,
+    ) {
         let Some(device) = events.iter().find_map(|event| match event {
             BluetoothEvent::Device { id, .. } => Some(id.clone()),
             BluetoothEvent::Characteristic { id, .. } => Some(id.service().device()),
@@ -397,7 +413,7 @@ impl PeerObservers {
                 break;
             }
         }
-        self.dispatch(&device, id, accepted);
+        self.dispatch(&device, id, accepted, receipt);
     }
 
     fn added_graph(&self, sender: &str, object: &str, interfaces: &[String]) {
@@ -536,6 +552,7 @@ impl PeerObservers {
         connection.start_receive(
             rule,
             Box::new(move |message, _| {
+                let receipt = (SystemTime::now(), Instant::now());
                 let Some(observers) = observers.upgrade() else {
                     return false;
                 };
@@ -553,7 +570,11 @@ impl PeerObservers {
                 {
                     return true;
                 }
-                observers.dispatch_message(&sender, BluetoothEvent::message_to_events(message));
+                observers.dispatch_message(
+                    &sender,
+                    Some(receipt),
+                    BluetoothEvent::message_to_events(message),
+                );
                 true
             }),
         );

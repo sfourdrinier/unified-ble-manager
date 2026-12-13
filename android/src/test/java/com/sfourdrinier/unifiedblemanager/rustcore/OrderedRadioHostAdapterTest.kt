@@ -799,11 +799,12 @@ class OrderedRadioHostAdapterTest {
     val entered = CountDownLatch(1)
     val release = CountDownLatch(1)
     val finished = CountDownLatch(1)
-    var deliveries = 0
+    val captured = MobileCoreBridge.NotificationReceipt(123.0, 5.25, "android-test")
+    val deliveries = mutableListOf<MobileCoreBridge.NotificationReceipt>()
     val core = object : MobileCorePort by FakeCore() {
       override fun completeOwnerRetirement(requestId: Long, result: MobileCoreBridge.OwnerRetirementResult) = 0
-      override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int {
-        deliveries++
+      override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int {
+        deliveries.add(receipt)
         entered.countDown()
         check(release.await(5, TimeUnit.SECONDS))
         return 0
@@ -812,7 +813,7 @@ class OrderedRadioHostAdapterTest {
     val direct = Executor { it.run() }
     val adapter = RustRadioHostAdapter(core, port, FakeBackground(), { null }, { null }, direct, direct) {}
     val characteristic = CharacteristicInstance("peer", "service", 0, "characteristic", 0)
-    Thread { try { driver.events.onNotification(characteristic, 1, byteArrayOf(1)) } finally { finished.countDown() } }.start()
+    Thread { try { driver.events.onNotification(characteristic, 1, byteArrayOf(1), captured) } finally { finished.countDown() } }.start()
     assertTrue(entered.await(5, TimeUnit.SECONDS))
     val retirement = UUID.randomUUID()
     adapter.ownerFence(1, adapter.orderedAdmissionOwner(3), retirement.toString())
@@ -822,7 +823,7 @@ class OrderedRadioHostAdapterTest {
     assertTrue(finished.await(5, TimeUnit.SECONDS))
     driver.events.onNotification(characteristic, 1, byteArrayOf(2))
     assertEquals(1, outstanding)
-    assertEquals(1, deliveries)
+    assertEquals(listOf(captured), deliveries)
     assertEquals(0, slots.ownerStatus(slots.incarnation, retirement).effectWork)
     assertEquals(1L, adapter.statusCounts()["ingest:notification:retired-owner"])
   }
@@ -2228,6 +2229,8 @@ class OrderedRadioHostAdapterTest {
     assertTrue(batch.hasBatch)
     assertEquals("value", batch.records.single().kind)
     assertEquals(-1L, batch.records.single().member.member)
+    val clockId = batch.records.single().receipt.clockId
+    assertTrue(clockId.isNotBlank())
     adapter.orderedRequest(3, "drain", "counter", opened.generationValue, -1, 0, 0, 0, 0)
     assertEquals(batch.batch, completed.last().batch)
     adapter.orderedRequest(4, "acknowledge-batch", "counter", opened.generationValue, -1, 0, 0, 0, batch.batch)
@@ -2244,6 +2247,7 @@ class OrderedRadioHostAdapterTest {
     completionStatus = MobileCoreBridge.STATUS_DELIVERED
     adapter.orderedRequest(10, "drain", "counter", late.generationValue, -2, 0, 0, 0, 0)
     assertArrayEquals(byteArrayOf(7), completed.last().records.single().value)
+    assertEquals("reopening an ordered group retains the Android clock scope", clockId, completed.last().records.single().receipt.clockId)
     adapter.orderedOpen(11, 77, longArrayOf(1), arrayOf(peer), arrayOf(serviceId.toString()), longArrayOf(0), arrayOf(charId.toString()), longArrayOf(0), 8, 32, "connection", "database", graph.owner, graph.attachment, graph.revision.toLong())
     val rejected = completed.last()
     val otherMember = rejected.members.single()

@@ -28,12 +28,32 @@
 
 use std::collections::{HashMap, VecDeque, hash_map::RandomState};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct NotificationReceipt {
     pub received_at_utc_ms: f64,
     pub received_at_monotonic_ms: f64,
     pub clock_id: String,
 }
+
+impl NotificationReceipt {
+    pub fn is_valid(&self) -> bool {
+        self.received_at_utc_ms.abs() <= 9_007_199_254_740_991.0
+            && self.received_at_monotonic_ms.is_finite()
+            && self.received_at_monotonic_ms >= 0.0
+            && !self.clock_id.trim().is_empty()
+    }
+}
+
+// A retried native occurrence must match the original clock samples bit for bit.
+// Equality also has to be reflexive for malformed input before validation.
+impl PartialEq for NotificationReceipt {
+    fn eq(&self, other: &Self) -> bool {
+        self.received_at_utc_ms.to_bits() == other.received_at_utc_ms.to_bits()
+            && self.received_at_monotonic_ms.to_bits() == other.received_at_monotonic_ms.to_bits()
+            && self.clock_id == other.clock_id
+    }
+}
+impl Eq for NotificationReceipt {}
 
 /// Provenance reported by the native notification callback source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5748,18 +5768,6 @@ impl Central {
         value: &[u8],
         receipt: NotificationReceipt,
     ) -> Result<Vec<(String, DeliveryOutcome)>, CoreError> {
-        if !receipt.received_at_utc_ms.is_finite()
-            || receipt.received_at_utc_ms.abs() > 9_007_199_254_740_991.0
-            || !receipt.received_at_monotonic_ms.is_finite()
-            || receipt.received_at_monotonic_ms < 0.0
-            || receipt.clock_id.trim().is_empty()
-        {
-            return Err(err(
-                BleErrorCode::ArgumentInvalid,
-                BleErrorDomain::Core,
-                "subscribe.receipt",
-            ));
-        }
         self.deliver_inner(
             path_index,
             value.len() as u64,
@@ -5775,12 +5783,13 @@ impl Central {
         path_index: usize,
         value: &[u8],
         provenance: NotificationSource,
+        receipt: Option<&NotificationReceipt>,
     ) -> Result<Vec<(String, DeliveryOutcome)>, CoreError> {
         self.deliver_inner(
             path_index,
             value.len() as u64,
             Some(value),
-            None,
+            receipt,
             Some(provenance),
         )
     }
@@ -5793,6 +5802,13 @@ impl Central {
         receipt: Option<&NotificationReceipt>,
         provenance: Option<NotificationSource>,
     ) -> Result<Vec<(String, DeliveryOutcome)>, CoreError> {
+        if receipt.is_some_and(|r| !r.is_valid()) {
+            return Err(err(
+                BleErrorCode::ArgumentInvalid,
+                BleErrorDomain::Core,
+                "subscribe.receipt",
+            ));
+        }
         let hub_index = self.hub_position(path_index).ok_or_else(|| {
             err(
                 BleErrorCode::ArgumentInvalid,

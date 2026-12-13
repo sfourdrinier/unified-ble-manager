@@ -1,6 +1,7 @@
 // android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OrderedNotificationSource.kt
 package com.sfourdrinier.unifiedblemanager.radio
 
+import com.ubm.core.MobileCoreBridge.NotificationReceipt
 import java.util.ArrayDeque
 
 internal class OrderedRegistrationStale : IllegalStateException("ordered registration is not current")
@@ -11,7 +12,7 @@ internal class OrderedNotificationSource<K : Any>(
   val generation: Long, val sourceGeneration: ULong = generation.toULong(), initialOrdinal: ULong = 0uL
 ) {
   internal sealed class Event<K> {
-    data class Value<K>(val member: K, val sourceMember: ULong, val epoch: ULong, val ordinal: ULong, val bytes: ByteArray) : Event<K>()
+    data class Value<K>(val member: K, val sourceMember: ULong, val epoch: ULong, val ordinal: ULong, val bytes: ByteArray, val receipt: NotificationReceipt) : Event<K>()
     data class Fence<K>(val member: K, val sourceMember: ULong, val epoch: ULong) : Event<K>()
     data class Barrier<K>(val barrierId: ULong) : Event<K>()
     data class Marker<K>(val markerId: ULong, val ordinal: ULong) : Event<K>()
@@ -220,7 +221,7 @@ internal class OrderedNotificationSource<K : Any>(
   }
 
   /** Called before any per-characteristic staging, directly from the native callback. */
-  fun admit(member: K, value: ByteArray, deferWake: ((() -> Unit) -> Boolean)? = null) {
+  fun admit(member: K, value: ByteArray, receipt: NotificationReceipt, deferWake: ((() -> Unit) -> Boolean)? = null) {
     val wakes = mutableListOf<Group>()
     synchronized(lock) {
       if (invalidated) return
@@ -238,7 +239,7 @@ internal class OrderedNotificationSource<K : Any>(
             } else {
               if (group.events.isEmpty()) { group.pendingWakes++; wakes.add(group) }
               val membership = group.active.getValue(member)
-              group.events.addLast(Event.Value(member, membership.sourceMember, membership.epoch, ordinal, value.copyOf()))
+              group.events.addLast(Event.Value(member, membership.sourceMember, membership.epoch, ordinal, value.copyOf(), receipt))
               group.bytes += value.size
             }
           }

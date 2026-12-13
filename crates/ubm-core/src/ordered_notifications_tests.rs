@@ -56,9 +56,15 @@ fn preclose_pending_value_drains_before_terminal() {
             &[ordinal as u8],
             ObservedDelivery::Notification,
             NotificationProvenance::Notification,
+            None,
         )
     };
     admit(&mut group, 1).unwrap();
+    let original = NotificationReceipt {
+        received_at_utc_ms: -127.25,
+        received_at_monotonic_ms: 984.125,
+        clock_id: "callback-clock".into(),
+    };
     let mut retained = group
         .retain_occurrence(
             &source,
@@ -66,6 +72,7 @@ fn preclose_pending_value_drains_before_terminal() {
             RetainedRecord::Value {
                 membership: member,
                 ordinal: 2,
+                receipt: Some(original.clone()),
                 value: vec![2],
                 delivery: ObservedDelivery::Notification,
                 provenance: NotificationProvenance::Notification,
@@ -89,7 +96,7 @@ fn preclose_pending_value_drains_before_terminal() {
     );
     assert!(matches!(
         group.poll(),
-        Poll::Record(Record::Value { ordinal: 2, .. })
+        Poll::Record(Record::Value { ordinal: 2, receipt: Some(receipt), .. }) if receipt == original
     ));
     assert!(matches!(group.poll(), Poll::Terminal(_)));
 }
@@ -116,6 +123,7 @@ fn preclose_value_and_loss_leases_hold_fifo_and_terminal_across_capacity() {
             &[1],
             ObservedDelivery::Notification,
             NotificationProvenance::Notification,
+            None,
         )
         .unwrap();
     group
@@ -129,6 +137,7 @@ fn preclose_value_and_loss_leases_hold_fifo_and_terminal_across_capacity() {
         )
         .unwrap();
     let value = RetainedRecord::Value {
+        receipt: None,
         membership: member,
         ordinal: 2,
         value: vec![2],
@@ -270,6 +279,7 @@ fn retained_value_increased_budget_precedes_separable_terminal_and_late_failure(
             &source,
             9,
             RetainedRecord::Value {
+                receipt: None,
                 membership: member,
                 ordinal: 11,
                 value: vec![8; 40],
@@ -380,6 +390,7 @@ fn retained_value_capacity_retry_preserves_ordinal_and_close_fence() {
             bytes,
             ObservedDelivery::Notification,
             NotificationProvenance::Notification,
+            None,
         )
     };
     admit(&mut group, 12, &[1]).unwrap();
@@ -436,7 +447,8 @@ fn individually_oversized_value_can_be_retried_without_consuming_ordinal() {
             1,
             &value,
             ObservedDelivery::Unknown,
-            NotificationProvenance::Unknown
+            NotificationProvenance::Unknown,
+            None,
         ),
         Err(Error::PendingCapacity)
     );
@@ -453,6 +465,7 @@ fn individually_oversized_value_can_be_retried_without_consuming_ordinal() {
             &value,
             ObservedDelivery::Unknown,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     assert!(
@@ -710,6 +723,7 @@ fn failure_observation_bytes_share_value_budget() {
             &[1],
             ObservedDelivery::Unknown,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     let failure = Failure {
@@ -809,7 +823,8 @@ fn opaque_source_generation_is_not_an_untagged_counter() {
             0,
             &[1],
             ObservedDelivery::Unknown,
-            NotificationProvenance::Unknown
+            NotificationProvenance::Unknown,
+            None,
         ),
         Err(Error::WrongSource)
     );
@@ -822,6 +837,7 @@ fn opaque_source_generation_is_not_an_untagged_counter() {
             &[1],
             ObservedDelivery::Unknown,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
 }
@@ -844,6 +860,7 @@ fn staging_keeps_interleaved_native_order_and_source_identity() {
             &[1],
             ObservedDelivery::Notification,
             NotificationProvenance::Notification,
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -865,6 +882,7 @@ fn staging_keeps_interleaved_native_order_and_source_identity() {
             &[2],
             ObservedDelivery::Indication,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     group.enable_result(11, Some(true)).unwrap();
@@ -886,7 +904,8 @@ fn staging_keeps_interleaved_native_order_and_source_identity() {
             1,
             &[],
             ObservedDelivery::Notification,
-            NotificationProvenance::Unknown
+            NotificationProvenance::Unknown,
+            None,
         ),
         Err(Error::WrongSource)
     );
@@ -902,6 +921,7 @@ fn staging_keeps_interleaved_native_order_and_source_identity() {
             &[],
             ObservedDelivery::Notification,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     assert!(matches!(
@@ -933,6 +953,7 @@ fn failed_setup_drains_observations_and_retains_late_enable_and_cleanup() {
             &[7],
             ObservedDelivery::Notification,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     group
@@ -1035,6 +1056,7 @@ fn bounded_controls_and_data_preserve_terminal_after_retained_prefix() {
             &[1],
             ObservedDelivery::Notification,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     group
@@ -1214,6 +1236,7 @@ fn source_marker_shares_ordinal_order_and_reports_control_overflow() {
             &[1],
             ObservedDelivery::Unknown,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     group.reserve_marker(&source, 9, 42).unwrap();
@@ -1227,6 +1250,7 @@ fn source_marker_shares_ordinal_order_and_reports_control_overflow() {
             &[2],
             ObservedDelivery::Unknown,
             NotificationProvenance::Unknown,
+            None,
         )
         .unwrap();
     assert_eq!(

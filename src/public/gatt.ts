@@ -4,6 +4,7 @@ import type { ContinuationRecordingConfiguration } from '../backend-contract/con
 
 import { registerOrderedStreamOrigin } from '../core/ordered-stream-origin'
 import { isCanonicalIngressOrdinal } from '../core/ordered-notification-contract'
+import { notificationReceiptFields } from '../backend-contract/gatt'
 import { canonicalUuidInput } from '../backend-contract/primitives'
 import { awaitWithOperationAdmission } from '../core/unified-ble-core-helpers'
 import type { BoundedAsyncStream } from '../backend-contract/streams'
@@ -1066,15 +1067,8 @@ function publicOrderedMarker(
   })
 }
 
-function publicNotificationReceipt(receipt: NotificationReceipt | undefined): NotificationReceipt | undefined {
-  return receipt === undefined
-    ? undefined
-    : Object.freeze({
-        receivedAtUtcMs: receipt.receivedAtUtcMs,
-        receivedAtMonotonicMs: receipt.receivedAtMonotonicMs,
-        clockId: receipt.clockId,
-        origin: receipt.origin
-      })
+function malformedNotificationReceipt(): never {
+  throw contractError('protocol.malformed', 'gatt', 'public-gatt.notification.receipt')
 }
 
 function publicOrderedCleanup(
@@ -1151,7 +1145,6 @@ function publicOrderedItem(
     case 'value': {
       const sourceGeneration = publicOrderedSourceGeneration(item.sourceGeneration)
       const sourceMembership = publicOrderedSourceMembership(item.sourceMembership)
-      const receipt = publicNotificationReceipt(item.receipt)
       return Object.freeze({
         kind: item.kind,
         collectionId: item.collectionId,
@@ -1164,7 +1157,7 @@ function publicOrderedItem(
         value: new Uint8Array(item.value),
         delivery: item.delivery,
         provenance: item.provenance,
-        ...(receipt === undefined ? {} : { receipt })
+        ...notificationReceiptFields(item.receipt, malformedNotificationReceipt)
       })
     }
     case 'loss':
@@ -2615,6 +2608,7 @@ function mapGattValueStream(
     if (provenance !== 'notification' && provenance !== 'read-or-notification' && provenance !== 'unknown') {
       throw rehydratePublicError(contractError('protocol.violation', 'gatt', 'public-gatt.notification.provenance'))
     }
+    const receipt = notificationReceiptFields(value.receipt, malformedNotificationReceipt)
     const observedAtMonotonicMs = value.observedAtMonotonicMs ?? now()
     if (!Number.isFinite(observedAtMonotonicMs) || observedAtMonotonicMs < 0) {
       throw rehydratePublicError(contractError('protocol.violation', 'gatt', 'public-gatt.notification.timestamp'))
@@ -2632,7 +2626,7 @@ function mapGattValueStream(
         : { sourceGeneration: value.sourceGeneration, sourceOrdinal: value.sourceOrdinal }),
       observedAtMonotonicMs,
       sequence: valueSequence,
-      ...(value.receipt === undefined ? {} : { receipt: Object.freeze({ ...value.receipt }) })
+      ...receipt
     })
   })
 }

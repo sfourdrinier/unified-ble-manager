@@ -4,8 +4,12 @@ package com.sfourdrinier.unifiedblemanager.rustcore
 
 import com.sfourdrinier.unifiedblemanager.presence.PresenceRestoredPeer
 import com.sfourdrinier.unifiedblemanager.radio.GattConnectAttempt
+import com.sfourdrinier.unifiedblemanager.radio.testNotificationReceipt
 import com.ubm.core.MobileCoreBridge
 import java.util.concurrent.Executor
+
+internal fun RadioPortEvents.onNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray) =
+  onNotification(instance, epoch, value, testNotificationReceipt)
 
 /** Records every call the adapter/session layer makes into Rust, in order. */
 class FakeCore : MobileCorePort {
@@ -181,7 +185,7 @@ class FakeCore : MobileCorePort {
     return ingress("link:$peerId:$connected:$status")
   }
   override fun ingestServicesChanged(peerId: String) = ingress("services-changed:$peerId")
-  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray) =
+  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt) =
     ingress("value:${instance.peerId}:${instance.characteristicUuid}#${instance.characteristicOccurrence}:$epoch:${value.toList()}")
 
   override fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure) =

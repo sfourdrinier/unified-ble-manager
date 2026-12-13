@@ -35,7 +35,7 @@ internal object OrderedGroupBridgeMapper {
         when (record) {
           is OrderedPortRecord.Value -> {
             kind = "value"; member = registration(record.member); ordinal = record.ordinal.toLong()
-            value = record.bytes; provenance = "notification"; delivery = "unknown"
+            value = record.bytes; receipt = record.receipt; provenance = "notification"; delivery = "unknown"
           }
           is OrderedPortRecord.Fence -> { kind = "fence"; member = registration(record.member); uncertainTail = record.uncertainTail }
           is OrderedPortRecord.Barrier -> { kind = "barrier"; barrierId = record.barrierId.toLong(); uncertainTail = record.uncertainTail }

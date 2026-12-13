@@ -13,7 +13,14 @@ test('public database ordered setup crosses session boundary and preserves A/B/A
   const native = harness.native
   const original = native.invoke.bind(native)
   const calls = []
-  const records = [value('0', '9007199254740993', 1), value('1', '9007199254740994', 2), value('0', '9007199254740995', 3), { kind: 'marker', markerId: '7', ordinal: '9007199254740996' }, { kind: 'loss', loss: { scope: { kind: 'unknown' }, unit: 'source-records', count: null, bytes: null } }]
+  const receipt = { receivedAtUtcMs: -0.5, receivedAtMonotonicMs: 42.25, clockId: 'native-clock', origin: 'native' }
+  const records = [
+    { ...value('0', '9007199254740993', 1), receipt },
+    value('1', '9007199254740994', 2),
+    value('0', '9007199254740995', 3),
+    { kind: 'marker', markerId: '7', ordinal: '9007199254740996' },
+    { kind: 'loss', loss: { scope: { kind: 'unknown' }, unit: 'source-records', count: null, bytes: null } }
+  ]
   let index = 0
   let failFirstAck = true
   let failFirstForget = true
@@ -57,6 +64,9 @@ test('public database ordered setup crosses session boundary and preserves A/B/A
   for (let i = 0; i < 5; i++) items.push((await iterator.next()).value)
   expect(items.map(item => item.kind === 'value' ? item.memberId : item.kind)).toEqual(['a', 'b', 'a', 'marker', 'loss'])
   expect(items[0].ordinal).toBe('9007199254740993')
+  expect(items[0].receipt).toEqual(receipt)
+  expect(Object.isFrozen(items[0].receipt)).toBe(true)
+  expect(items[1]).not.toHaveProperty('receipt')
   expect(calls.filter(([op]) => op === 'gatt.ordered.ack-delivery').map(([, args]) => args.deliveryId)).toEqual(['1', '1', '2', '3', '4', '5'])
   expect(items[4].lostSourceRecords).toBeNull()
   await marker.forget()

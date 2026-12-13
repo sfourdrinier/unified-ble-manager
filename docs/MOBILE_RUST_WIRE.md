@@ -757,6 +757,15 @@ number of drains, without waiting for the queues to empty.
 
 A `value` may additionally carry `provenance` (`notification`, `read-or-notification`, or `unknown`) and the paired `sourceGeneration` and `sourceOrdinal` decimal strings. These identify the native source observation independently of the optional clock receipt; absence means unavailable and never implies a timestamp.
 
+Apple samples the callback clocks at `didUpdateValueFor` with Dispatch uptime.
+Android samples at `onCharacteristicChanged` with elapsed realtime. The paired
+UTC and monotonic values are milliseconds. Each native clock has a process-scoped
+identity. Deferred graph changes, pending acknowledgements and JS stalls must
+not move the timestamp to drain time. Direct ordinary Rust ingress without a
+platform sample retains its host receipt. Ordered values from an unstamped
+source omit the field. See [ordered notification timing and the native row
+revision](UNIFIED_SEMANTICS.md#ordered-notification-collections).
+
 These fields belong to individual subscription records; they do not themselves
 provide an ordered collection across characteristics. `ubm-mobile-wire/3`
 does provide the connection-owned `gatt.ordered.*` operation family: reserve,

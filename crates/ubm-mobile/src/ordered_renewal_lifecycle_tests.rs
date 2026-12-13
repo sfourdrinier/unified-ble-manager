@@ -160,6 +160,7 @@ async fn service_change_during_late_registration_preserves_staged_value_and_clea
     tokio::task::yield_now().await;
     assert_eq!(radio.count(crate::RequestKind::OrderedRemove), 0);
     crate::foreign::lock(&queue).push(OrderedRecord::Value {
+        receipt: None,
         member: new,
         ordinal: 1,
         value: vec![42],

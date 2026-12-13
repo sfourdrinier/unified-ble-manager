@@ -1,3 +1,4 @@
+// crates/ubm-mobile/tests/ordinary_recording.rs
 //! Recorded ordinary consumers share the radio without sharing delivery.
 mod common;
 use common::*;
@@ -40,6 +41,7 @@ async fn recorded_consumer_unsubscribes_after_confirmed_link_loss() {
         })
         .unwrap();
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -146,6 +148,11 @@ async fn recorded_and_ordinary_consumers_have_independent_delivery_and_cursor() 
         })
         .unwrap();
     host.ingest(RadioIngress::Notification {
+        receipt: Some(ubm_core::central::NotificationReceipt {
+            received_at_utc_ms: 17.25,
+            received_at_monotonic_ms: 100.125,
+            clock_id: "radio".into(),
+        }),
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -182,7 +189,10 @@ async fn recorded_and_ordinary_consumers_have_independent_delivery_and_cursor() 
         .find(|entry| entry["record"]["t"] == "value")
         .unwrap();
     assert_eq!(value["record"]["valueB64"], "AQID");
-    assert_eq!(value["record"]["receipt"]["origin"], "native");
+    assert_eq!(
+        value["record"]["receipt"],
+        serde_json::json!({"origin":"native","clockId":"radio","receivedAtUtcMs":17.25,"receivedAtMonotonicMs":100.125})
+    );
     assert_eq!(
         value["metadata"]["consumer"]["selector"]["serviceOccurrence"],
         1
@@ -192,6 +202,7 @@ async fn recorded_and_ordinary_consumers_have_independent_delivery_and_cursor() 
     let token = first["token"].as_str().unwrap();
     ok(&host.continuation_recording_acknowledge("ordinary", token));
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -294,6 +305,7 @@ async fn notification_queued_during_disable_is_recorded_before_release() {
     .await
     .unwrap();
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -370,6 +382,7 @@ async fn committed_recording_reopens_after_process_exit_before_ack() {
             })
             .unwrap();
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: Instance {
                 peer_id: POLAR.into(),
                 service_uuid: HR_SERVICE.into(),
@@ -536,6 +549,7 @@ async fn quota_refusal_is_explicit_and_never_becomes_an_ordinary_value() {
         })
         .unwrap();
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -613,6 +627,7 @@ async fn different_peers_record_independently_in_one_session() {
     for (peer, value) in [(POLAR, 42), (OTHER, 43)] {
         let epoch = epochs.iter().find(|(id, _)| id == peer).unwrap().1;
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: Instance {
                 peer_id: peer.into(),
                 service_uuid: HR_SERVICE.into(),
@@ -659,11 +674,7 @@ async fn shared_cccd_cutoff_excludes_later_ingress_but_keeps_ordinary_delivery()
     ) else {
         return;
     };
-    use ubm_mobile::{RadioCompletion, ReadProvenance, RequestKind};
-    let radio = Scripted::new(Box::new(|request| match request {
-        RadioRequest::Read { .. } => Reply::Hold,
-        request => polar_responder(request),
-    }));
+    let radio = Scripted::polar();
     let (host, _) = open(&radio, MobilePlatform::Android).await;
     host.continuation()
         .configure_recording_directory(&directory)
@@ -708,6 +719,7 @@ async fn shared_cccd_cutoff_excludes_later_ingress_but_keeps_ordinary_delivery()
         })
         .unwrap();
     let notification = |value| RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -730,28 +742,7 @@ async fn shared_cccd_cutoff_excludes_later_ingress_but_keeps_ordinary_delivery()
     })
     .await
     .unwrap();
-    let read = tokio::spawn({
-        let session = session.clone();
-        async move {
-            call(
-                &session,
-                "gatt.read",
-                &json!({"peerId":POLAR,"selector":selector(),"operationId":"held-read"})
-                    .to_string(),
-            )
-            .await
-        }
-    });
-    let read_id = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            if let Some(id) = radio.held_of(RequestKind::Read).first() {
-                break *id;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let cutoff = host.pause_next_recorded_cutoff();
     let remove = tokio::spawn({
         let session = session.clone();
         async move {
@@ -765,15 +756,14 @@ async fn shared_cccd_cutoff_excludes_later_ingress_but_keeps_ordinary_delivery()
             .await
         }
     });
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !host.recorded_ingress_paused() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let resume = tokio::time::timeout(std::time::Duration::from_secs(3), cutoff)
+        .await
+        .unwrap()
+        .expect("unsubscribe should fence ingress");
+    assert!(host.recorded_ingress_paused());
     host.ingest(notification(2));
     let dropped = host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: "invalid".into(),
@@ -790,14 +780,7 @@ async fn shared_cccd_cutoff_excludes_later_ingress_but_keeps_ordinary_delivery()
         detail: "native source batch".into(),
         count: 1_000_000,
     });
-    radio.answer(
-        read_id,
-        RadioCompletion::Read {
-            value: vec![0],
-            provenance: ReadProvenance::ReadResponse,
-        },
-    );
-    ok(&read.await.unwrap());
+    resume.send(()).expect("cutoff must still be held");
     ok(
         &tokio::time::timeout(std::time::Duration::from_secs(3), remove)
             .await
@@ -964,6 +947,7 @@ async fn recorded_source_failure_preserves_structured_error() {
         characteristic_occurrence: 0,
     };
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: instance.clone(),
         epoch,
         value: vec![42],

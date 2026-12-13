@@ -299,7 +299,7 @@ private final class LegacyFailureBorrower: NSObject, OwnedCoreBluetoothProtocolR
         precondition(gate.release(key) == .released)
         let events = group.drain()
         guard events.count >= 2,
-              case let .value(observedRoute, observedEpoch, ordinal, bytes, .notification) = events[0],
+              case let .value(observedRoute, observedEpoch, ordinal, bytes, .notification, _) = events[0],
               case let .terminal(.sourceFailed(observedFailure, failedRoute, token, failedEpoch), _, _) = events[1] else {
           fatalError("the admitted value must precede the exact notification failure: \(events)")
         }

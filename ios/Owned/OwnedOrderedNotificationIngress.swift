@@ -1,6 +1,21 @@
 // ios/Owned/OwnedOrderedNotificationIngress.swift
 import Foundation
 
+/// One clock domain for all borrowers and subscription groups in this process.
+/// Sample before any delegate-queue deferral. Drain and replay only copy the stamp.
+struct OwnedNotificationReceipt: Equatable {
+  private static let processClockId = UUID().uuidString
+  let receivedAtUtcMs: Double
+  let receivedAtMonotonicMs: Double
+  let clockId: String
+
+  static func capture() -> Self {
+    Self(receivedAtUtcMs: Date().timeIntervalSince1970 * 1_000,
+      receivedAtMonotonicMs: Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000,
+      clockId: processClockId)
+  }
+}
+
 struct OwnedGattSnapshotIdentity: Equatable {
   let owner: String
   let attachment: UInt64
@@ -111,7 +126,7 @@ final class OwnedOrderedNotificationIngress {
     case marker(id: UInt64)
   }
   enum Event: Equatable {
-    case value(member: OrderedNotificationRoute, epoch: UInt64, ordinal: UInt64, bytes: Data, provenance: Provenance)
+    case value(member: OrderedNotificationRoute, epoch: UInt64, ordinal: UInt64, bytes: Data, provenance: Provenance, receipt: OwnedNotificationReceipt? = nil)
     case fence(member: OrderedNotificationRoute, epoch: UInt64, platformTail: PlatformTail)
     case barrier(id: UInt64, platformTail: PlatformTail)
     case marker(id: UInt64, ordinal: UInt64)
@@ -338,11 +353,11 @@ final class OwnedOrderedNotificationIngress {
     terminal == nil && !ended && claims[claim.route] == claim
   }
 
-  fileprivate func admit(claim: OrderedNotificationClaim, ordinal: UInt64, bytes: Data, provenance: Provenance) {
-    _ = reserveValue(claim: claim, ordinal: ordinal, bytes: bytes, provenance: provenance, deferred: false)
+  fileprivate func admit(claim: OrderedNotificationClaim, ordinal: UInt64, bytes: Data, provenance: Provenance, receipt: OwnedNotificationReceipt?) {
+    _ = reserveValue(claim: claim, ordinal: ordinal, bytes: bytes, provenance: provenance, receipt: receipt, deferred: false)
   }
 
-  fileprivate func reserveValue(claim: OrderedNotificationClaim, ordinal: UInt64, bytes: Data, provenance: Provenance, deferred: Bool) -> UUID? {
+  fileprivate func reserveValue(claim: OrderedNotificationClaim, ordinal: UInt64, bytes: Data, provenance: Provenance, receipt: OwnedNotificationReceipt?, deferred: Bool) -> UUID? {
     let member = claim.route
     guard accepts(claim), let epoch = epochs[member] else { return nil }
     guard ordinaryCount < capacity, bytes.count <= byteCapacity - queuedBytes else {
@@ -353,7 +368,7 @@ final class OwnedOrderedNotificationIngress {
     let needsWake = events.isEmpty
     let ticket = deferred ? UUID() : nil
     if let ticket { pendingValues[ticket] = events.count }
-    events.append(.value(member: member, epoch: epoch, ordinal: ordinal, bytes: Data(bytes), provenance: provenance))
+    events.append(.value(member: member, epoch: epoch, ordinal: ordinal, bytes: Data(bytes), provenance: provenance, receipt: receipt))
     ordinaryCount += 1
     if needsWake { wake() }
     return ticket
@@ -361,7 +376,7 @@ final class OwnedOrderedNotificationIngress {
 
   fileprivate func settleValue(_ ticket: UUID, deliver: Bool) {
     guard let index = pendingValues.removeValue(forKey: ticket) else { return }
-    guard case let .value(member, _, _, bytes, _) = events[index] else { preconditionFailure("missing reserved value") }
+    guard case let .value(member, _, _, bytes, _, _) = events[index] else { preconditionFailure("missing reserved value") }
     if !deliver {
       queuedBytes -= bytes.count
       // The native value was observed, but the gate could not deliver it.
@@ -549,7 +564,7 @@ final class OwnedOrderedNotificationIngress {
     for (ticket, index) in externalCaptureBarriers { externalCaptureBarriers[ticket] = index - controlPrefix }
     for event in result {
       switch event {
-      case let .value(_, _, _, bytes, _): queuedBytes -= bytes.count; ordinaryCount -= 1
+      case let .value(_, _, _, bytes, _, _): queuedBytes -= bytes.count; ordinaryCount -= 1
       case .fence, .barrier, .marker, .loss: ordinaryCount -= 1
       case .failureObservationsOmitted: lateFailuresOmitted = false
       case .terminal: terminal = nil; ended = true
@@ -594,7 +609,7 @@ final class OwnedOrderedNotificationIngress {
       case let .fence(member, epoch, _): rejected = .fence(member: member, epoch: epoch)
       case let .barrier(id, _): rejected = .barrier(id: id)
       case let .marker(id, _): rejected = .marker(id: id)
-      case let .value(member, epoch, _, bytes, _): rejected = .value(member: member, epoch: epoch, bytes: UInt64(bytes.count))
+      case let .value(member, epoch, _, bytes, _, _): rejected = .value(member: member, epoch: epoch, bytes: UInt64(bytes.count))
       case .terminal, .subsequentSourceFailure, .failureObservationsOmitted: rejected = nil
       }
       end(.overflow, platformTail: .uncertain, rejected: rejected)
@@ -690,7 +705,7 @@ final class OwnedOrderedNotificationSource {
   }
 
   /// Runs at delegate ingress; no captured membership or value escapes before enqueue.
-  func admit(route: OrderedNotificationRoute, bytes: Data, provenance: OwnedOrderedNotificationIngress.Provenance) {
+  func admit(route: OrderedNotificationRoute, bytes: Data, provenance: OwnedOrderedNotificationIngress.Provenance, receipt: OwnedNotificationReceipt? = nil) {
     dispatchPrecondition(condition: .onQueue(queue))
     guard !invalidated else { return }
     let targets = groups.compactMap { group in group.currentClaim(route).map { (group, $0) } }
@@ -704,14 +719,14 @@ final class OwnedOrderedNotificationSource {
     let ordinal = nextOrdinal
     if ordinal == UInt64.max { ordinalAvailable = false } else { nextOrdinal += 1 }
     let owned = Data(bytes)
-    for (group, claim) in targets { group.admit(claim: claim, ordinal: ordinal, bytes: owned, provenance: provenance) }
+    for (group, claim) in targets { group.admit(claim: claim, ordinal: ordinal, bytes: owned, provenance: provenance, receipt: receipt) }
   }
 
   /// Reserve the value and its ordinal before a graph gate can defer it. The
   /// one-shot settlement owns only bounded ingress tickets, not another copy
   /// of the payload. A refusal is an explicit loss at the reserved position.
   func reserveValue(route: OrderedNotificationRoute, bytes: Data,
-                    provenance: OwnedOrderedNotificationIngress.Provenance) -> (Bool) -> Void {
+                    provenance: OwnedOrderedNotificationIngress.Provenance, receipt: OwnedNotificationReceipt? = nil) -> (Bool) -> Void {
     dispatchPrecondition(condition: .onQueue(queue))
     guard !invalidated else { return { _ in } }
     let targets = groups.compactMap { group in group.currentClaim(route).map { (group, $0) } }
@@ -724,7 +739,7 @@ final class OwnedOrderedNotificationSource {
     let ordinal = nextOrdinal
     if ordinal == UInt64.max { ordinalAvailable = false } else { nextOrdinal += 1 }
     let tickets = targets.compactMap { group, claim -> (OwnedOrderedNotificationIngress, UUID)? in
-      group.reserveValue(claim: claim, ordinal: ordinal, bytes: bytes, provenance: provenance, deferred: true).map { (group, $0) }
+      group.reserveValue(claim: claim, ordinal: ordinal, bytes: bytes, provenance: provenance, receipt: receipt, deferred: true).map { (group, $0) }
     }
     var settled = false
     return { deliver in

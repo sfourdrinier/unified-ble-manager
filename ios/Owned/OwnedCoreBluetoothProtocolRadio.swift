@@ -37,6 +37,11 @@ protocol OwnedScanAdvertisementReceiver: AnyObject {
   func receiveScanAdvertisement(_ advertisement: NSDictionary, generation: UUID) -> Bool
 }
 
+/// Swift receivers share the callback's original clock samples with ordered groups.
+protocol OwnedNotificationValueReceiver: AnyObject {
+  func receiveNotification(_ id: String, value: Data, receipt: OwnedNotificationReceipt)
+}
+
 /// Snapshots a subscription's delivery target before a callback is deferred.
 protocol OwnedDeferredNotificationFailureReceiver: AnyObject {
   func captureNotificationFailure(_ identifier: String) -> ((NSError) -> Void)?
@@ -1542,6 +1547,7 @@ public final class OwnedCoreBluetoothProtocolRadio: NSObject, CBPeripheralDelega
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+    let receipt = OwnedNotificationReceipt.capture()
     if consumeRetiredReadCallback(peripheral: peripheral, characteristic: characteristic) { return }
     guard peripheralByIdentifier[peripheral.identifier.uuidString] === peripheral else { return }
     guard notificationObjectIsAvailable(characteristic) else { return }
@@ -1552,11 +1558,11 @@ public final class OwnedCoreBluetoothProtocolRadio: NSObject, CBPeripheralDelega
       let failure = error as NSError?
       deliverCharacteristicSnapshot(peer: address.peerIdentifier, byteCount: value?.count ?? 0) {
         self.handleCharacteristicValueUpdate(address: address, peripheral: peripheral, characteristic: characteristic, error: failure,
-          snapshotValue: value, snapshotIsNotifying: notifying, hasSnapshot: true)
+          receipt: receipt, snapshotValue: value, snapshotIsNotifying: notifying, hasSnapshot: true)
       }
       return
     }
-    handleCharacteristicValueUpdate(address: address, peripheral: peripheral, characteristic: characteristic, error: error)
+    handleCharacteristicValueUpdate(address: address, peripheral: peripheral, characteristic: characteristic, error: error, receipt: receipt)
   }
 
   func notificationObjectIsAvailable(_ object: AnyObject) -> Bool {

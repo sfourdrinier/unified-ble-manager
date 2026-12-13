@@ -695,6 +695,7 @@ pub(super) fn value_notification_from_graph(
                 service_instance: service.handle,
                 value,
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             })
         }

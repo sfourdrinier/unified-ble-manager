@@ -9,7 +9,7 @@ class OrderedGroupBridgeMapperTest {
     val registration = OrderedPortRegistration(ULong.MAX_VALUE, 1uL shl 63, ULong.MAX_VALUE)
     val loss = OrderedPortLoss("member", ULong.MAX_VALUE, "source-records", null, 0uL)
     val batch = OrderedGroupBridgeMapper.records(OrderedPortBatch(ULong.MAX_VALUE, listOf(
-      OrderedPortRecord.Value(registration, ULong.MAX_VALUE, byteArrayOf(-1)),
+      OrderedPortRecord.Value(registration, ULong.MAX_VALUE, byteArrayOf(-1), null),
       OrderedPortRecord.Terminal("overflow", true, OrderedPortRejected.Loss(loss), false,
         nativeDomain = "android", nativeCode = "native-error", failureMember = registration),
       OrderedPortRecord.Terminal("source-failed", true, OrderedPortRejected.Unmapped, false)
@@ -19,6 +19,7 @@ class OrderedGroupBridgeMapperTest {
     assertEquals(-1L, batch.records[0].member.member)
     assertEquals(Long.MIN_VALUE, batch.records[0].member.sourceMember)
     assertEquals(-1L, batch.records[0].ordinal)
+    assertNull(batch.records[0].receipt)
     val terminal = batch.records[1]
     assertEquals("loss", terminal.rejectedKind)
     assertEquals(-1L, terminal.scopeMember)

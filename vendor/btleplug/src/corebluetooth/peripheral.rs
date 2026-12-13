@@ -926,8 +926,9 @@ impl Peripheral {
                             instance: characteristic.instance,
                             service_uuid: service.uuid,
                             service_instance: service.instance,
-                            value: data,
+                            value: data.bytes,
                             source_failure: None,
+                            receipt: Some(data.receipt),
                             lost_before: 0,
                         };
 
@@ -951,6 +952,7 @@ impl Peripheral {
                                 service_instance: service.instance,
                                 value: Vec::new(),
                                 source_failure: Some(error),
+                                receipt: None,
                                 lost_before: 0,
                             },
                         );
@@ -1704,6 +1706,7 @@ mod notification_claim_tests {
                     service_instance: 1,
                     value: vec![1],
                     source_failure: None,
+                    receipt: None,
                     lost_before: 0,
                 },
             );
@@ -1722,7 +1725,7 @@ mod notification_claim_tests {
             }
             shared.notification_faults.publish(&shared.notifications_channel, ValueNotification {
                 uuid: Uuid::nil(), instance: 999, service_uuid: Uuid::nil(),
-                service_instance: 1, value: vec![2], source_failure: None, lost_before: 0,
+                service_instance: 1, value: vec![2], source_failure: None, receipt: None, lost_before: 0,
             });
             for stream in [&mut existing, &mut added] {
                 let value = stream.next().await.expect("legacy stream remains active after graph clear");
@@ -1749,6 +1752,7 @@ mod notification_claim_tests {
                 service_instance: 1,
                 value: vec![1],
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             }
         }
@@ -2368,7 +2372,7 @@ mod notification_claim_tests {
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
         let mut handoff = Vec::new();
         let mut overflow = false;
-        owner.drain_reclaim_callbacks(|_, data| handoff.push(data), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| overflow = true).unwrap();
+        owner.drain_reclaim_callbacks(|_, data| handoff.push(data.bytes), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| overflow = true).unwrap();
         assert_eq!(handoff, vec![vec![7]]);
         assert!(overflow);
         assert!(matches!(consumer.poll(), Poll::Record(IngressRecord::Value { membership, value, .. }) if membership == member && value.value == [7]));
@@ -2725,7 +2729,7 @@ mod notification_claim_tests {
         assert!(!owner.value(keys, false, &[7]));
         owner.waiters.lock().unwrap().reclaim_gate.as_mut().unwrap().release(&key).unwrap();
         let mut notifications = Vec::new();
-        owner.drain_reclaim_callbacks(|_, value| notifications.push(value), |_| {}, |_| {}, |callback| {
+        owner.drain_reclaim_callbacks(|_, value| notifications.push(value.bytes), |_| {}, |_| {}, |callback| {
             if let PeerDelegateCallback::NotificationError { route, error } = callback {
                 owner.with_waiters(|state| state.notification_error(route, error));
             }
@@ -2895,6 +2899,7 @@ mod notification_claim_tests {
             service_instance: 0,
             value: vec![1],
             source_failure: None,
+            receipt: None,
             lost_before: 0,
         };
         first.retire_prepared_source().unwrap();

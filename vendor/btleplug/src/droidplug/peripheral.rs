@@ -432,6 +432,7 @@ impl api::Peripheral for Peripheral {
                         service_uuid,
                         value,
                         source_failure: None,
+                        receipt: None,
                         lost_before: 0,
                     })
                 }

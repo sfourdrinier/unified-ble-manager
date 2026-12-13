@@ -1,6 +1,7 @@
 // android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/NotificationOwnershipFifo.kt
 package com.sfourdrinier.unifiedblemanager.radio
 
+import com.ubm.core.MobileCoreBridge.NotificationReceipt
 import java.util.ArrayDeque
 
 /**
@@ -24,7 +25,7 @@ internal class NotificationOwnershipFifo(
   }
   internal sealed class Event {
     abstract val claim: Claim
-    data class Value(override val claim: Claim, val bytes: ByteArray) : Event()
+    data class Value(override val claim: Claim, val bytes: ByteArray, val receipt: NotificationReceipt) : Event()
     data class Loss(override val claim: Claim, val items: Long, val bytes: Long) : Event()
     data class Terminal(override val claim: Claim, val failure: Throwable?) : Event()
   }
@@ -99,7 +100,7 @@ internal class NotificationOwnershipFifo(
 
   /** True means the callback was claimed and accounted for, including as loss on overflow;
    * it does not guarantee that the value was enqueued. False means the callback was fenced. */
-  fun offer(owner: Claim, generation: Long, value: ByteArray): Boolean {
+  fun offer(owner: Claim, generation: Long, value: ByteArray, receipt: NotificationReceipt): Boolean {
     val start = synchronized(lock) {
       if (stopped != null || current !== owner || owner.generation != generation || owner.retired) return false
       val size = value.size.toLong()
@@ -110,7 +111,7 @@ internal class NotificationOwnershipFifo(
       } else if (items == itemCapacity || size > byteCapacity - bytes) {
         PendingLoss(owner, 1L, size).also { owner.loss = it; queue.addLast(Entry.Loss(it)) }
       } else {
-        queue.addLast(Entry.Value(Event.Value(owner, value.copyOf())))
+        queue.addLast(Entry.Value(Event.Value(owner, value.copyOf(), receipt)))
         items++
         bytes += size
       }

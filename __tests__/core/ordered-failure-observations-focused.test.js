@@ -151,8 +151,40 @@ test('control capacity rejects an observation without inventing a loss or omissi
   expect((await iterator.next()).value).toEqual({ kind: 'terminal', reason: 'overflow', uncertainTail: true })
 })
 
-test('v2 batches reject duplicate source delivery identities without deduplicating payloads', () => {
-  const input = batch([observation, observation])
+test('only v3 recording values can carry native receipts and absence stays explicit', () => {
+  const value = {
+    kind: 'value',
+    ordinal: '7',
+    member: '0',
+    membership: { member: '0', epoch: '1' },
+    bytes: [4],
+    delivery: 'indication',
+    provenance: 'notification'
+  }
+  const receipt = { receivedAtUtcMs: -1.25, receivedAtMonotonicMs: 42.5, clockId: 'clock', origin: 'native' }
+  for (const version of [1, 2, 3]) {
+    expect(decode([value], version).records[0].record).not.toHaveProperty('receipt')
+    if (version < 3) expect(() => decode([{ ...value, receipt }], version)).toThrow()
+  }
+  for (const invalid of [
+    null,
+    { ...receipt, origin: 'device' },
+    { ...receipt, clockId: ' ' },
+    { ...receipt, receivedAtUtcMs: Infinity }
+  ]) {
+    expect(() => decode([{ ...value, receipt: invalid }], 3)).toThrow()
+  }
+  const terminal = { kind: 'terminal', reason: { kind: 'closed' }, tailUncertain: false }
+  expect(() => decode([{ ...terminal, receipt }], 3)).toThrow()
+  const result = decode([{ ...value, receipt }, observation, omitted, terminal], 3)
+  expect(result.records[0].record.receipt).toEqual(receipt)
+  receipt.receivedAtUtcMs = 0
+  expect(result.records[0].record.receipt.receivedAtUtcMs).toBe(-1.25)
+  expect(result.records.slice(1).map(row => row.record)).toEqual([observation, omitted, terminal])
+})
+
+test.each([2, 3])('v%i batches reject duplicate source delivery identities without deduplicating payloads', version => {
+  const input = batch([observation, observation], version)
   input.records[1].metadata.deliveryId = input.records[0].metadata.deliveryId
   input.bytes = Buffer.byteLength(input.records.map(row => JSON.stringify(row)).join(''))
   expect(() => parseOrderedRecordingBatch(input, 'r', { maxItems: 20, maxBytes: 100000 })).toThrow()

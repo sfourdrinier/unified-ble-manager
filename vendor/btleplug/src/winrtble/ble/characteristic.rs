@@ -40,7 +40,7 @@ use windows::{
 
 /// WinRT characteristic value callback.
 pub type NotifyEventHandler =
-    Arc<dyn Fn(std::result::Result<Vec<u8>, crate::PlatformError>) + Send + Sync>;
+    Arc<dyn Fn(std::result::Result<Vec<u8>, crate::PlatformError>, crate::api::NotificationReceipt) + Send + Sync>;
 
 impl From<WriteType> for GattWriteOption {
     fn from(val: WriteType) -> Self {
@@ -58,7 +58,7 @@ struct Subscription {
 }
 
 fn gated_handler(handler: NotifyEventHandler, gate: Arc<super::super::callback_gate::CallbackGate>, faults: Arc<crate::common::util::NotificationFaults>) -> NotifyEventHandler {
-    Arc::new(move |value| gate.admit_with_delivery(|| faults.hold_notification_delivery(), || handler(value)))
+    Arc::new(move |value, receipt| gate.admit_with_delivery(|| faults.hold_notification_delivery(), || handler(value, receipt)))
 }
 
 impl std::fmt::Debug for Subscription {
@@ -84,6 +84,7 @@ pub(crate) fn value_changed(
 ) -> TypedEventHandler<GattCharacteristic, GattValueChangedEventArgs> {
     TypedEventHandler::new(
         move |_: Ref<GattCharacteristic>, args: Ref<GattValueChangedEventArgs>| {
+            let receipt = crate::api::NotificationReceipt::capture();
             let result = (|| -> windows::core::Result<Vec<u8>> {
                 let args = args.ok()?;
                 let value = args.CharacteristicValue()?;
@@ -99,7 +100,7 @@ pub(crate) fn value_changed(
                     "hresult",
                     crate::winrtble::gatt_model::hresult_code(error.code().0),
                 )
-            }));
+            }), receipt);
             Ok(())
         },
     )

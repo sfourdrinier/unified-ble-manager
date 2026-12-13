@@ -1,3 +1,5 @@
+// src/web/web-continuation-recording-controller.ts
+
 import { webRecordingRandomBytes } from './web-recording-errors'
 import {
   webRecordingContractError as contractError,
@@ -400,8 +402,9 @@ function readRows(
         )
           throw bad('record')
         const metadata = object(stored.metadata)
-        if (metadata.version !== 1 && metadata.version !== 2) throw bad('record-version')
-        if (batchVersion !== undefined && batchVersion !== metadata.version) {
+        const rowVersion = metadata.version
+        if (rowVersion !== 1 && rowVersion !== 2) throw bad('record-version')
+        if (batchVersion !== undefined && batchVersion !== rowVersion) {
           if (retained) throw bad('receipt-range')
           finish()
           return
@@ -500,7 +503,7 @@ function readRows(
             )
               throw bad('identity-conflict')
             items.push(object(serializedValue))
-            batchVersion = decoded.metadata.version
+            batchVersion = rowVersion
             size += actual
             next(ordinal + 1)
           })

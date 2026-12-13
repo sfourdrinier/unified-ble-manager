@@ -418,6 +418,23 @@ export function isNotificationReceipt(value: unknown): value is NotificationRece
   )
 }
 
+/** Preserve an absent receipt and snapshot only validated ingress clock fields. */
+export function notificationReceiptFields(
+  value: unknown,
+  malformed: () => never
+): { readonly receipt?: NotificationReceipt } {
+  if (value === undefined) return {}
+  if (!isNotificationReceipt(value)) return malformed()
+  return {
+    receipt: Object.freeze({
+      receivedAtUtcMs: value.receivedAtUtcMs,
+      receivedAtMonotonicMs: value.receivedAtMonotonicMs,
+      clockId: value.clockId,
+      origin: value.origin
+    })
+  }
+}
+
 export const NOTIFICATION_DELIVERIES: readonly NotificationDelivery[] = Object.freeze([
   'notification',
   'indication',

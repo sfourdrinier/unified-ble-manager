@@ -265,6 +265,7 @@ async fn rejected_failure_stays_with_original_owner_across_session_disposal() {
     );
     assert_eq!(
         host.ingest(crate::RadioIngress::Notification {
+            receipt: None,
             instance: owner.clone(),
             epoch: new_epoch,
             value: vec![42]

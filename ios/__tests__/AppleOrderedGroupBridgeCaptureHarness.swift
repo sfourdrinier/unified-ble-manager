@@ -175,7 +175,8 @@ import Foundation
       let failure = OwnedOrderedNotificationIngress.NativeFailure(domain: "CB", code: 42)
       for (groupID, deliver) in [(UInt64(1), true), (UInt64(2), false)] {
         let member = try bridge.open(groupID: groupID, members: [.init(id: 1, route: route)], capacity: 4, byteCapacity: 32).members[0]
-        let settle = source.reserveValue(route: route, bytes: Data([7]), provenance: .notification)
+        let receipt = OwnedNotificationReceipt(receivedAtUtcMs: 1770000000123.25, receivedAtMonotonicMs: 73.125, clockId: "test-clock")
+        let settle = source.reserveValue(route: route, bytes: Data([7]), provenance: .notification, receipt: receipt)
         let capture = try bridge.captureFailure(groupID: groupID, expected: member, failure: failure)
         try bridge.replayCapturedFailure(groupID: groupID, capture: capture)
         let blocked = try bridge.drain(groupID: groupID)
@@ -183,7 +184,7 @@ import Foundation
         settle(deliver); settle(!deliver)
         let first = try bridge.drain(groupID: groupID)!
         if deliver {
-          precondition(first.records == [.value(memberID: member.id, sourceMember: member.sourceMember, epoch: member.epoch, ordinal: groupID - 1, value: Data([7]), provenance: .notification)])
+          precondition(first.records == [.value(memberID: member.id, sourceMember: member.sourceMember, epoch: member.epoch, ordinal: groupID - 1, value: Data([7]), provenance: .notification, receipt: receipt)])
         } else {
           precondition(first.records == [.loss(memberID: member.id, sourceRecords: 1)], "cancelled value must have explicit omission")
         }

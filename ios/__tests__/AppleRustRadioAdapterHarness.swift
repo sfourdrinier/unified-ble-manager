@@ -2964,12 +2964,14 @@ final class Harness {
       let retained = UnifiedBleRustOrderedRadioAdapter.handle(.orderedRetainClaim(id: 2, generation: generation, groupId: 10, member: registration), bridge: bridge)
       guard case let .orderedClaim(claimGeneration, claimMember)? = retained else { return check(false, "claim retain") }
       check(claimGeneration == generation && claimMember == registration, "claim has exact source epoch")
-      source.admit(route: route, bytes: Data([1, 2]), provenance: .readOrNotification)
+      let receipt = OwnedNotificationReceipt(receivedAtUtcMs: 1770000000123.25, receivedAtMonotonicMs: 73.125, clockId: "test-clock")
+      source.admit(route: route, bytes: Data([1, 2]), provenance: .readOrNotification, receipt: receipt)
       ingress?.reportLoss(member: route, count: UInt64.max)
       let request = MobileRadioRequest.orderedDrain(id: 3, generation: generation, groupId: 10)
       let first = UnifiedBleRustOrderedRadioAdapter.handle(request, bridge: bridge)
       guard case let .orderedRecords(batchID?, records)? = first else { return check(false, "nonempty batch") }
-      check(records == [.value(member: registration, ordinal: 0, value: Data([1, 2]), delivery: "unknown", provenance: "read-or-notification"),
+      check(records == [.valueWithReceipt(member: registration, ordinal: 0, value: Data([1, 2]), delivery: "unknown", provenance: "read-or-notification",
+        receipt: MobileNotificationReceipt(receivedAtUtcMs: 1770000000123.25, receivedAtMonotonicMs: 73.125, clockId: "test-clock")),
         .loss(scope: "member", memberId: 5, unit: "source-records", count: UInt64.max, byteCount: nil)],
         "typed records preserve provenance, ordinal and full-width source count")
       check(UnifiedBleRustOrderedRadioAdapter.handle(request, bridge: bridge) == first, "drain replay must be exact")
@@ -3005,9 +3007,12 @@ final class Harness {
       check(UnifiedBleRustOrderedRadioAdapter.handle(.orderedSeal(id: 89, generation: overflowGeneration, groupId: 11), bridge: bridge) == .unit, "seal overflow source")
       check(UnifiedBleRustOrderedRadioAdapter.handle(.orderedRemove(id: 83, generation: overflowGeneration, groupId: 11), bridge: bridge) == .unit, "remove overflow group")
       guard case let .orderedOpened(ownerGeneration, _)? = UnifiedBleRustOrderedRadioAdapter.handle(.orderedOpen(id: 830, groupId: 13, connectionGeneration: "conn", databaseGeneration: "db", snapshotIdentity: MobileGattSnapshotIdentity(owner: "test", attachment: 0, revision: 0), members: [MobileOrderedMember(memberId: 9, instance: instance)], itemCapacity: 4, byteCapacity: 32), bridge: bridge) else { return check(false, "protocol owner open") }
-      source.admit(route: route, bytes: Data([11]), provenance: .notification)
+      source.admit(route: route, bytes: Data([11]), provenance: .notification, receipt: receipt)
       let v2OwnerDrain = MobileRadioRequest.orderedDrainV2(id: 831, version: 2, generation: ownerGeneration, groupId: 13)
       guard case let .orderedRecords(v2OwnerID?, v2OwnerRecords)? = UnifiedBleRustOrderedRadioAdapter.handle(v2OwnerDrain, bridge: bridge) else { return check(false, "V2 owner drain") }
+      guard case let .valueWithReceipt(_, _, _, _, _, stamp)? = v2OwnerRecords.first, stamp == receipt.mobile else {
+        return check(false, "V2 drain lost the original notification receipt")
+      }
       guard case .failed? = UnifiedBleRustOrderedRadioAdapter.handle(.orderedDrain(id: 832, generation: ownerGeneration, groupId: 13), bridge: bridge) else { return check(false, "legacy drain cannot steal V2 batch") }
       guard case .failed? = UnifiedBleRustOrderedRadioAdapter.handle(.orderedAcknowledgeBatch(id: 833, generation: ownerGeneration, groupId: 13, batchId: v2OwnerID), bridge: bridge) else { return check(false, "legacy ack cannot consume representable V2 batch") }
       check(UnifiedBleRustOrderedRadioAdapter.handle(v2OwnerDrain, bridge: bridge) == .orderedRecords(batchId: v2OwnerID, records: v2OwnerRecords), "V2 lost reply replays")
@@ -3346,11 +3351,17 @@ final class Harness {
     check(errorCode(requireIndication) == "capability.limited", "require-indication on notify+indicate: \(requireIndication)")
     check(driver.onQueue { self.driver.subscriptionIdentifiers.count } == 1, "the refused requirement reached the radio")
     onRadioQueue {
-      self.adapter.protocolRadioDidReceiveNotification(subscriptionIdentifier, value: Data([0x00, 0x48]) as NSData)
+      self.adapter.receiveNotification(subscriptionIdentifier, value: Data([0x00, 0x48]),
+        receipt: OwnedNotificationReceipt(receivedAtUtcMs: 1770000000123.25, receivedAtMonotonicMs: 73.125, clockId: "test-clock"))
       self.adapter.protocolRadioDidReceiveNotification("ubm-rust-sub-unknown", value: Data([0x01]) as NSData)
     }
     drainUntil("heart-rate value and the unknown-subscription drop") { records in
-      records.contains { $0["t"] as? String == "value" && $0["valueB64"] as? String == "AEg=" }
+      records.contains {
+        guard $0["t"] as? String == "value", $0["valueB64"] as? String == "AEg=",
+              let receipt = $0["receipt"] as? [String: Any] else { return false }
+        return receipt["receivedAtUtcMs"] as? Double == 1770000000123.25 &&
+          receipt["receivedAtMonotonicMs"] as? Double == 73.125 && receipt["clockId"] as? String == "test-clock"
+      }
         && records.contains { $0["t"] as? String == "ingress-drop" && $0["class"] as? String == "notification" }
     }
     let rssi = ok("connection.rssi", ["peerId": "P", "lease": "lease-p", "operationId": "op-rssi"]) as? [String: Any]

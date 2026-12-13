@@ -73,8 +73,8 @@ rows remain readable and writable. Ordered platform metadata entries in Web
 start failures and v2 journal records retain their order and repeated keys.
 Web's ingress still reports its existing terminal and loss observations; it
 does not yet produce the full series of individual failure observations described
-in the ordered failure observations integration plan. Native producers and
-transports require their own version negotiation before they can emit v2.
+in the ordered failure observations integration plan. [Native recording revision 3](UNIFIED_SEMANTICS.md#ordered-notification-collections)
+is independent of Web storage. Web recordings omit native clock receipts.
 
 A sealed recording can be replayed and acknowledged with the controller, then
 cleared once durable release and cleanup evidence is present. A live recording

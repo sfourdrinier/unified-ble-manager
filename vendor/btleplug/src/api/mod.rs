@@ -85,6 +85,31 @@ impl AddressType {
     }
 }
 
+/// One desktop callback observation, before native queues and fanout. All
+/// samples share the same monotonic origin for the life of this linked radio.
+/// Keep integer-backed clocks until the host converts them to milliseconds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotificationReceipt {
+    pub utc: std::time::SystemTime,
+    pub monotonic: Duration,
+}
+
+impl NotificationReceipt {
+    pub(crate) fn origin() -> std::time::Instant {
+        use std::{sync::LazyLock, time::Instant};
+        static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+        *ORIGIN
+    }
+
+    pub fn capture() -> Self {
+        let monotonic = Self::origin().elapsed();
+        Self {
+            utc: std::time::SystemTime::now(),
+            monotonic,
+        }
+    }
+}
+
 /// A notification sent from a peripheral due to a change in a value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValueNotification {
@@ -117,6 +142,8 @@ pub struct ValueNotification {
     /// A `notification-fault-quota` with `sequenceExhausted=true` is a
     /// permanent legacy broadcast terminal, retained across graph clears.
     pub source_failure: Option<crate::PlatformError>,
+    /// Absent when no source clock was observed. Never stamp on queue drain.
+    pub receipt: Option<NotificationReceipt>,
     /// UBM patch (UBM_PATCHES.md #10): notifications of this peripheral
     /// that this stream's receiver missed immediately before this one,
     /// because it fell behind the platform's bounded notification broadcast

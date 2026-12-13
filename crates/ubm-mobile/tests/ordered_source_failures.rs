@@ -229,6 +229,7 @@ async fn run_case(case: usize) {
     };
     if case == 7 {
         queued.lock().unwrap().push(OrderedRecord::Value {
+            receipt: None,
             member,
             ordinal: 1,
             value: vec![7, 8],

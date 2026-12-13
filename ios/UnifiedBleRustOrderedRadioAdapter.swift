@@ -320,9 +320,13 @@ enum UnifiedBleRustOrderedRadioAdapter {
 
   private static func record(_ record: UnifiedBleRustOrderedGroupBridge.Record) -> MobileOrderedRecord {
     switch record {
-    case let .value(memberID, sourceMember, epoch, ordinal, bytes, provenance):
-      return .value(member: MobileOrderedRegistration(memberId: memberID, sourceMember: sourceMember, epoch: epoch),
-        ordinal: ordinal, value: bytes, delivery: "unknown", provenance: provenance == .notification ? "notification" : "read-or-notification")
+    case let .value(memberID, sourceMember, epoch, ordinal, bytes, provenance, receipt):
+      let member = MobileOrderedRegistration(memberId: memberID, sourceMember: sourceMember, epoch: epoch)
+      let origin = provenance == .notification ? "notification" : "read-or-notification"
+      if let receipt {
+        return .valueWithReceipt(member: member, ordinal: ordinal, value: bytes, delivery: "unknown", provenance: origin, receipt: receipt.mobile)
+      }
+      return .value(member: member, ordinal: ordinal, value: bytes, delivery: "unknown", provenance: origin)
     case let .fence(memberID, sourceMember, epoch, _):
       return .fence(member: MobileOrderedRegistration(memberId: memberID, sourceMember: sourceMember, epoch: epoch), uncertainTail: true)
     case let .barrier(id, _): return .barrier(barrierId: id, uncertainTail: true)

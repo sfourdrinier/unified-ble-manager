@@ -1632,6 +1632,26 @@ uncertainty and source evidence rather than implying complete history.
 Marker records carry a canonical decimal marker ID and ingress ordinal in the
 same FIFO; this record type alone does not advertise a marker-write operation.
 
+When a native callback supplies `receipt`, ordinary and ordered consumers of
+that callback receive the same `receivedAtUtcMs`, `receivedAtMonotonicMs` and
+`clockId` with `origin: "native"`. The clock measures host ingress. It says
+nothing about the peripheral's sampling instant, link delay or disk durability.
+Compare monotonic readings only within a single clock ID. Wall time can move
+backwards. Use the source generation, membership and ordinal for ordering.
+Retries retain the original evidence, including absence. A drain, relay or
+replay must never supply a new reading for a missing callback time.
+Sources without callback timing omit the receipt. The separate Linux
+`AcquireNotify` byte stream does not supply callback receipts.
+
+Native ordered recording metadata revision 3 adds that optional receipt to
+value records. Failure observations follow revision 2. All records from a
+new native producer carry the same row revision, including controls. Readers
+accept historical revision 1 and 2 rows unchanged. Those rows have no clock
+receipt. Upgrade the package and native artifacts together before creating
+new recordings. Earlier readers reject the new row format. The journal
+schema, start/stop receipts, ordered group negotiation and Web recording
+format are independent of this row revision.
+
 Where offered, `increaseByteCapacity` increases the existing collection's
 byte budget without acknowledging evidence. The desktop direct native route
 negotiates capacity wire version 1 and binds the request to the retained

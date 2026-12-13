@@ -74,7 +74,7 @@ internal class OwnedRadioPort private constructor(
               val sourceEpoch = epoch ?: throw IllegalStateException("notification source epoch is unavailable")
               events.onNotification(CharacteristicInstance(device, sourcePath.serviceUuid.toString(),
                 sourcePath.serviceOccurrence.toLong(), sourcePath.characteristicUuid.toString(),
-                sourcePath.characteristicOccurrence.toLong()), sourceEpoch, event.bytes.copyOf())
+                sourcePath.characteristicOccurrence.toLong()), sourceEpoch, event.bytes.copyOf(), event.receipt)
             }
             is NotificationOwnershipFifo.Event.Loss ->
               events.onDropped("notification", "Android notification ingress staging was full", event.items)

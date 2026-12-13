@@ -8,11 +8,24 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import com.ubm.core.MobileCoreBridge.NotificationReceipt
 import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockingDetails
+
+// Only test producers may omit a clock when injecting bytes below the GATT callback.
+internal val testNotificationReceipt = NotificationReceipt(123.0, 5.25, "android-test")
+
+internal fun NotificationOwnershipFifo.offer(owner: NotificationOwnershipFifo.Claim, generation: Long, value: ByteArray) =
+  offer(owner, generation, value, testNotificationReceipt)
+
+internal fun <K : Any> OwnedAndroidSubscriptionOwnership<K>.offer(device: String, generation: Long, key: K, value: ByteArray) =
+  offer(device, generation, key, value, testNotificationReceipt)
+
+internal fun <K : Any> OrderedNotificationSource<K>.admit(member: K, value: ByteArray, deferWake: ((() -> Unit) -> Boolean)? = null) =
+  admit(member, value, testNotificationReceipt, deferWake)
 
 /**
  * The real [OwnedAndroidGattRadio] over a mocked adapter, device and GATT with an injected

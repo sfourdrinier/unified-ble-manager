@@ -152,6 +152,13 @@ fn rejected_loss(value: RejectedLoss) -> Value {
     loss(value.scope, value.unit, value.count, value.bytes)
 }
 
+/// Shared by live notifications and durable recording after ingress validation.
+pub fn notification_receipt(receipt: &ubm_core::central::NotificationReceipt) -> Value {
+    json!({"receivedAtUtcMs":receipt.received_at_utc_ms,
+        "receivedAtMonotonicMs":receipt.received_at_monotonic_ms,
+        "clockId":receipt.clock_id, "origin":"native"})
+}
+
 pub fn encode(poll: Poll) -> Value {
     match poll {
         Poll::Empty => json!({"kind":"empty"}),
@@ -160,6 +167,7 @@ pub fn encode(poll: Poll) -> Value {
             ordinal,
             member,
             membership: source_membership,
+            receipt,
             value,
             delivery,
             provenance,
@@ -169,7 +177,11 @@ pub fn encode(poll: Poll) -> Value {
                 ubm_core::ordered_notifications::ObservedDelivery::Indication => "indication",
                 ubm_core::ordered_notifications::ObservedDelivery::Unknown => "unknown",
             };
-            json!({"kind":"value", "ordinal":ordinal.to_string(), "memberId":member.to_string(), "sourceMembership":membership(source_membership), "bytes":value, "delivery":delivery, "provenance":provenance.as_str()})
+            let mut record = json!({"kind":"value", "ordinal":ordinal.to_string(), "memberId":member.to_string(), "sourceMembership":membership(source_membership), "bytes":value, "delivery":delivery, "provenance":provenance.as_str()});
+            if let Some(receipt) = receipt {
+                record["receipt"] = notification_receipt(&receipt);
+            }
+            record
         }
         Poll::Record(Record::Loss {
             scope: s,
@@ -623,6 +635,7 @@ mod tests {
     #[test]
     fn full_width_ordinal_and_unattributed_loss_remain_exact() {
         let value = encode(Poll::Record(Record::Value {
+            receipt: None,
             ordinal: u64::MAX,
             member: 4,
             membership: Membership {
@@ -634,6 +647,7 @@ mod tests {
             provenance: ubm_core::central::NotificationProvenance::Unknown,
         }));
         assert_eq!(value["ordinal"], "18446744073709551615");
+        assert!(value.get("receipt").is_none());
         assert_eq!(value["bytes"], json!([0, 255]));
         let loss = encode(Poll::Record(Record::Loss {
             scope: LossScope::Unknown,

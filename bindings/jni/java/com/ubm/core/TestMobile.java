@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit;
 public final class TestMobile {
     private TestMobile() {}
 
+    private static final MobileCoreBridge.NotificationReceipt RECEIPT =
+        new MobileCoreBridge.NotificationReceipt(123.25, 17.5, "android-jvm");
+
     static volatile String lastPreferredPhy = null;
     static volatile long lastNotificationEpoch = -1;
     static volatile boolean holdSetupWrites = false;
@@ -297,14 +300,17 @@ public final class TestMobile {
         check(subscribed.contains("\"consumer\":\"continuation-0\""), "continuation subscription enabled");
         check(MobileCoreBridge.nativeIngestNotificationSourceFailed("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch + 1, "gatt-status", 133, "notification delivery uncertain", true, "NOTIFICATION_DELIVERY_UNCERTAIN") == MobileCoreBridge.STATUS_ACCEPTED, "typed stale source failure crosses JNI");
         check(MobileCoreBridge.nativeIngestNotificationSourceFailed("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, Long.MIN_VALUE, "gatt-status", 133, "notification delivery uncertain", true, "NOTIFICATION_DELIVERY_UNCERTAIN") == MobileCoreBridge.STATUS_ACCEPTED, "epoch 2^63 crosses JNI without clamping");
-        check(MobileCoreBridge.nativeIngestNotification("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, -1L, new byte[] {9}) == MobileCoreBridge.STATUS_ACCEPTED, "epoch u64 max crosses JNI without clamping");
-        check(MobileCoreBridge.nativeIngestNotification("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {1, 2}) == MobileCoreBridge.STATUS_ACCEPTED, "pre-cutoff notification accepted");
+        check(MobileCoreBridge.nativeIngestNotificationWithReceipt("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, -1L, new byte[] {9}, RECEIPT) == MobileCoreBridge.STATUS_ACCEPTED, "epoch u64 max crosses JNI without clamping");
+        check(MobileCoreBridge.nativeIngestNotificationWithReceipt("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {1, 2}, RECEIPT) == MobileCoreBridge.STATUS_ACCEPTED, "pre-cutoff notification accepted");
         check(wakes.poll(5, TimeUnit.SECONDS) != null, "pre-cutoff notification reached the session outbox");
         String sealed = call(session, "session.quiesce", "{}");
         check(sealed.contains("\"state\":\"sealed\"") && sealed.contains("\"afterCutoffItems\":0"), "continuation outbox sealed");
         String continuationDrain = MobileCoreBridge.nativeDrain(session, 256, 65536);
         check(continuationDrain.contains("\"consumer\":\"continuation-0\"") && continuationDrain.contains("\"valueB64\":\"AQI=\""), "pre-cutoff notification drains exactly once");
-        check(MobileCoreBridge.nativeIngestNotification("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {3}) == MobileCoreBridge.STATUS_ACCEPTED, "post-cutoff notification reaches native intake");
+        check(continuationDrain.contains("\"receivedAtUtcMs\":123.25")
+            && continuationDrain.contains("\"receivedAtMonotonicMs\":17.5")
+            && continuationDrain.contains("\"clockId\":\"android-jvm\""), "original callback receipt survives JNI and drain");
+        check(MobileCoreBridge.nativeIngestNotificationWithReceipt("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {3}, RECEIPT) == MobileCoreBridge.STATUS_ACCEPTED, "post-cutoff notification reaches native intake");
         String cutoff = sealed;
         long cutoffDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!cutoff.contains("\"afterCutoffItems\":1") && System.nanoTime() < cutoffDeadline) {
@@ -337,7 +343,7 @@ public final class TestMobile {
         String continued = continuationResults.poll(5, TimeUnit.SECONDS);
         check(continued != null && continued.contains("continuation.completed"), "native standing order reconnects and subscribes: " + continued);
         wakes.clear();
-        check(MobileCoreBridge.nativeIngestNotification("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {4, 5}) == MobileCoreBridge.STATUS_ACCEPTED, "standing order receives without a JS session");
+        check(MobileCoreBridge.nativeIngestNotificationWithReceipt("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {4, 5}, RECEIPT) == MobileCoreBridge.STATUS_ACCEPTED, "standing order receives without a JS session");
         String backlog = "";
         long backlogDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!backlog.contains("\"retainedByteBuffers\":1") && System.nanoTime() < backlogDeadline) {
@@ -385,6 +391,12 @@ public final class TestMobile {
         String retiredAck = continuationResults.poll(5, TimeUnit.SECONDS);
         check(retiredAck != null && retiredAck.contains("\"ok\":false"), "retired receipt cannot be replayed: " + retiredAck);
         durableSetupContinuation(continuationSelector);
+        for (MobileCoreBridge.NotificationReceipt invalid : new MobileCoreBridge.NotificationReceipt[] {
+                null, new MobileCoreBridge.NotificationReceipt(1, Double.NaN, "android-jvm") }) {
+            check(MobileCoreBridge.nativeIngestNotificationWithReceipt("AA:BB:CC:DD:EE:FF", "180D", 0, "2A37", 0,
+                lastNotificationEpoch, new byte[] {6}, invalid) == MobileCoreBridge.STATUS_DROPPED_NOTIFICATION,
+                "missing or invalid Android callback clocks are loss-accounted, never restamped");
+        }
         String shutdown = MobileCoreBridge.nativeShutdownHost();
         check(shutdown.contains("\"state\":\"release-failed\""), "unproved native owner stays pending: " + shutdown);
         check(MobileCoreBridge.nativeHostInstalled(), "failed release retains callback route");
@@ -411,7 +423,7 @@ public final class TestMobile {
         for (int generation = 0; generation < 2; generation++) {
             Long write = setupWrites.poll(5, TimeUnit.SECONDS);
             check(write != null, "setup write reached actual JNI radio generation " + generation);
-            MobileCoreBridge.nativeIngestNotification(peer, "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {(byte)240,2,0,0});
+            MobileCoreBridge.nativeIngestNotificationWithReceipt(peer, "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {(byte)240,2,0,0}, RECEIPT);
             // The durable ACK is positive evidence that the response observer can
             // see it; it must not bypass the still-held ATT completion.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -448,7 +460,7 @@ public final class TestMobile {
             if (!outcome.contains("continuation.completed")) Thread.sleep(5);
         }
         check(outcome.contains("continuation.completed"), "link-loss replays setup autonomously through JNI");
-        MobileCoreBridge.nativeIngestNotification(peer, "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {0,73});
+        MobileCoreBridge.nativeIngestNotificationWithReceipt(peer, "180D", 0, "2A37", 0, lastNotificationEpoch, new byte[] {0,73}, RECEIPT);
         String positive = "";
         deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!positive.contains("AEk=") && System.nanoTime() < deadline) {

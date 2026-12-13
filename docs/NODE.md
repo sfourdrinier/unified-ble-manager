@@ -348,6 +348,13 @@ The core publishes lifecycle, scan-end, security, write-readiness and adapter-re
 
 A subscription's `delivery.overflowPolicy` governs the core's buffer for that consumer too, and values the radio lost before the core could hold them count against it. With `error`, such a loss ends the stream with an `overflow` terminal carrying the counts, as a local overflow does. With `drop-oldest`, `drop-newest` or `latest`, the stream reports an overflow notice with the cumulative counts and keeps delivering.
 
+A native notification may carry a [paired clock receipt](UNIFIED_SEMANTICS.md#ordered-notification-collections).
+The desktop host preserves the original clocks through callback queues, fan-out
+and ordered recording. A receipt identifies when the host observed the value.
+Use the ordinal to order a collection even if wall time changes.
+Sources without callback timing omit the receipt. The separate Linux
+`AcquireNotify` byte stream does not supply callback receipts.
+
 A notification value the binding hands over malformed ends that subscription's stream `source-failed` with `protocol.malformed`; it is never dropped.
 
 Delivery is event-driven, as the 4.x native callbacks were. The addon wakes the provider as soon as it queues an advertisement, a notification value, or a lifecycle, adapter, reset, security, write-readiness or scan-end report. The provider's polls (5 ms for scans and notifications, 10 ms for the other core events) remain only as a safety net. When a link is lost, the database changes or the adapter is lost, every value the core still holds for a subscription is delivered in order before that stream's terminal.
