@@ -219,7 +219,7 @@ internal class OwnedOrderedGroupPort(private val radio: OwnedAndroidGattRadio) :
     }
     val records = batch.events.flatMap { event ->
       when (event) {
-        is OrderedNotificationSource.Event.Value -> listOf(OrderedPortRecord.Value(member(event.member, event.sourceMember, event.epoch), event.ordinal, event.bytes))
+        is OrderedNotificationSource.Event.Value -> listOf(OrderedPortRecord.Value(member(event.member, event.sourceMember, event.epoch), event.ordinal, event.bytes, event.receipt))
         is OrderedNotificationSource.Event.Fence -> listOf(OrderedPortRecord.Fence(member(event.member, event.sourceMember, event.epoch), true))
         is OrderedNotificationSource.Event.Barrier -> listOf(OrderedPortRecord.Barrier(event.barrierId, true))
         is OrderedNotificationSource.Event.Marker -> listOf(OrderedPortRecord.Marker(event.markerId, event.ordinal))

@@ -20,6 +20,32 @@ fn oversized_native_failure_is_reported_without_truncating_it() {
     assert_eq!(error.operation(), "gatt.ordered.ingress.record-too-large");
 }
 
+#[test]
+fn native_ingress_bounds_clock_evidence_in_utf8_bytes() {
+    let capacity = ubm_core::contracts::MAX_STREAM_BYTE_CAPACITY as usize;
+    let record = |payload| OrderedRecord::Value {
+        member: OrderedRegistration {
+            member_id: 1,
+            source_member: 4,
+            epoch: 2,
+        },
+        ordinal: 1,
+        value: vec![0; payload],
+        delivery: ubm_desktop::ObservedDelivery::Notification,
+        provenance: OrderedProvenance::Notification,
+        receipt: Some(ubm_core::central::NotificationReceipt {
+            received_at_utc_ms: 1.0,
+            received_at_monotonic_ms: 2.0,
+            clock_id: "é".repeat(capacity / 2 - 1),
+        }),
+    };
+    assert!(convert(record(2), None, MobilePlatform::Android).is_ok());
+    let Err(error) = convert(record(3), None, MobilePlatform::Android) else {
+        panic!("over-capacity clock evidence was accepted");
+    };
+    assert_eq!(error.operation(), "gatt.ordered.ingress.record-too-large");
+}
+
 #[tokio::test]
 async fn canceled_ack_retries_without_duplicate_and_drains_next_batch() {
     let drains = Arc::new(AtomicUsize::new(0));
@@ -51,6 +77,7 @@ async fn canceled_ack_retries_without_duplicate_and_drains_next_batch() {
                     batch_id: Some(index as u64 + 10),
                     records: {
                         let mut records = vec![OrderedRecord::Value {
+                            receipt: None,
                             member,
                             ordinal: index as u64 + 1,
                             value: vec![index as u8],
@@ -80,6 +107,7 @@ async fn canceled_ack_retries_without_duplicate_and_drains_next_batch() {
                             uncertain_tail: false,
                         },
                         OrderedRecord::Value {
+                            receipt: None,
                             member,
                             ordinal: 3,
                             value: vec![2],
@@ -87,6 +115,7 @@ async fn canceled_ack_retries_without_duplicate_and_drains_next_batch() {
                             provenance: OrderedProvenance::Notification,
                         },
                         OrderedRecord::Value {
+                            receipt: None,
                             member: new_member,
                             ordinal: 4,
                             value: vec![3],

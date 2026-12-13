@@ -42,7 +42,7 @@ async function main() {
       await new Promise(resolve=>setTimeout(resolve,5));
     }
     assert.equal(page.value.records.length,1);
-    assert.equal(page.value.records[0].metadata.version, 2);
+    assert.equal(page.value.records[0].metadata.version, 3);
     assert.equal(page.value.records[0].record.kind, 'failure-observation');
     assert.equal(page.value.records[0].record.failure.platformMetadataEntries[1].value.value, 'recorded');
     assert.equal(page.value.records[0].record.failure.platformCleanup[0].code, 'recorded');

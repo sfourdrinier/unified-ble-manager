@@ -4,6 +4,16 @@
 
 All notable changes to `unified-ble-manager` are documented here.
 
+## [Unreleased]
+
+- Keep native notification receipt times through ordered delivery, retries,
+  recording and replay. Ordinary and ordered consumers of one timestamped
+  callback share its UTC and monotonic samples. A missing receipt stays absent.
+- Upgrade JavaScript and native artifacts together. New native ordered
+  recordings use row revision 3. Readers retain support for earlier rows,
+  which do not contain native receipt times. Web recordings continue to use
+  their existing format.
+
 ## [5.2.6] - 2026-11-21
 
 - On Apple, retire the CoreBluetooth callback owner when powering off with

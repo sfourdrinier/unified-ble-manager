@@ -136,6 +136,23 @@ test('a lost delivery acknowledgement retries the same owned record', async () =
   expect(acknowledgements).toBe(2)
 })
 
+test('a malformed native receipt is rejected before acknowledgement and leaves the ordinal available for retry', async () => {
+  const receipt = { receivedAtUtcMs: 0, receivedAtMonotonicMs: -1, clockId: 'native-clock', origin: 'native' }
+  const acknowledge = jest.fn(async () => {})
+  const central = {
+    pollOrderedGroup: async () => delivery({ ...value('1', '0', [7]), receipt }),
+    acknowledgeOrderedDelivery: acknowledge
+  }
+  const iterator = new DesktopOrderedStream(limits, central, 'peer', '4', 'connection', 'database', ['a'])[Symbol.asyncIterator]()
+  await expect(iterator.next()).rejects.toMatchObject({ normalized: { code: 'protocol.malformed' } })
+  expect(acknowledge).not.toHaveBeenCalled()
+  receipt.receivedAtMonotonicMs = 0
+  const item = (await iterator.next()).value
+  expect(item).toMatchObject({ ordinal: '1', receipt })
+  expect(Object.isFrozen(item.receipt)).toBe(true)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+})
+
 test('a malformed native record is not acknowledged', async () => {
   const acknowledge = jest.fn(async () => {})
   const central = { pollOrderedGroup: async () => delivery(value('01', '0', [1])), acknowledgeOrderedDelivery: acknowledge }

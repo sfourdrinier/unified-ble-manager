@@ -664,6 +664,7 @@ impl PeerSource {
             service_instance: route.service_instance,
             value: Vec::new(),
             source_failure: Some(error),
+            receipt: None,
             lost_before: 0,
         };
         let _ = self.faults.publish_source_value_for_activation(
@@ -696,7 +697,7 @@ impl PeerSource {
     }
     fn event(&self, device: &DeviceId, watch_id: u64, event: PeerObserverEvent) {
         let invalidates = matches!(&event, PeerObserverEvent::GattGraphChanged | PeerObserverEvent::Closed(_))
-            || matches!(&event, PeerObserverEvent::Event(bluez_async::BluetoothEvent::Device { id, event: bluez_async::DeviceEvent::ConnectionUnknown | bluez_async::DeviceEvent::ServicesUnresolved }) if id == device);
+            || matches!(&event, PeerObserverEvent::Event(bluez_async::BluetoothEvent::Device { id, event: bluez_async::DeviceEvent::ConnectionUnknown | bluez_async::DeviceEvent::ServicesUnresolved }, _) if id == device);
         let bytes = bluez_async::peer_observer_event_bytes(&event).saturating_add(device.to_string().len());
         let deferred = DeferredPeerEvent::Observer { device: device.clone(), watch_id, event };
         let admission = {
@@ -718,7 +719,7 @@ impl PeerSource {
     fn event_now(&self, device: &DeviceId, watch_id: u64, event: PeerObserverEvent) {
         let _wake_scope = self.faults.defer_wakes();
         match event {
-            PeerObserverEvent::Event(event) => {
+            PeerObserverEvent::Event(event, receipt) => {
                 if matches!(&event, bluez_async::BluetoothEvent::Device { id, event: bluez_async::DeviceEvent::ConnectionUnknown } if id == device)
                 {
                     self.invalidate_graph(watch_id, false, true);
@@ -741,7 +742,11 @@ impl PeerSource {
                     && state.graph_revision == Some(state.revision)
                 {
                     if let Some(generation) = state.generation {
-                        if let Some(value) = value_notification_from_graph(event, device, &graph) {
+                        if let Some(mut value) = value_notification_from_graph(event, device, &graph) {
+                            value.receipt = receipt.and_then(|(utc, instant)| {
+                                instant.checked_duration_since(crate::api::NotificationReceipt::origin())
+                                    .map(|monotonic| crate::api::NotificationReceipt { utc, monotonic })
+                            });
                             let _ = self
                                 .faults
                                 .publish_source_event_with_provenance(
@@ -806,6 +811,9 @@ impl PeerSource {
         };
         let peer = Arc::downgrade(self);
         let device_owned = device.clone();
+        // The observer can synchronously queue a D-Bus signal during setup.
+        // Establish the shared monotonic origin before it can be invoked.
+        let _ = crate::api::NotificationReceipt::origin();
         let observer = session
             .observe_peer(device, move |event| {
                 if let Some(peer) = peer.upgrade() {

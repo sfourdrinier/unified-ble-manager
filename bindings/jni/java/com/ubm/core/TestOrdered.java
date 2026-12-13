@@ -1,3 +1,4 @@
+// bindings/jni/java/com/ubm/core/TestOrdered.java
 package com.ubm.core;
 
 import java.lang.reflect.Proxy;
@@ -79,6 +80,7 @@ public final class TestOrdered {
                             else {
                                 check(barriers[0] == 2, "both barriers staged");
                                 record.kind = "value"; record.member = member(); record.ordinal = 1; record.value = new byte[] {0, (byte)128, (byte)255}; record.provenance = "notification"; record.delivery = "unknown";
+                                record.receipt = new MobileCoreBridge.NotificationReceipt(-1.25, 10.5, "android-ordered");
                                 MobileCoreBridge.OrderedRecord barrier = new MobileCoreBridge.OrderedRecord(); barrier.kind = "barrier"; barrier.barrierId = -2;
                                 MobileCoreBridge.OrderedRecord after = new MobileCoreBridge.OrderedRecord(); after.kind = "value"; after.member = member(); after.ordinal = 2; after.value = new byte[] {7}; after.provenance = "notification"; after.delivery = "unknown";
                                 MobileCoreBridge.OrderedRecord cancelled = new MobileCoreBridge.OrderedRecord(); cancelled.kind = "barrier"; cancelled.barrierId = -1; cancelled.uncertainTail = true;

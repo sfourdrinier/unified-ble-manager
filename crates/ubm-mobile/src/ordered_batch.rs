@@ -86,7 +86,9 @@ fn convert(
             .saturating_add(failure.native_name.as_ref().map_or(0, String::len))
     }
     let bytes = match &record {
-        OrderedRecord::Value { value, .. } => value.len(),
+        OrderedRecord::Value { value, receipt, .. } => value
+            .len()
+            .saturating_add(receipt.as_ref().map_or(0, |r| r.clock_id.len())),
         OrderedRecord::BridgeFailure { code, detail } => code.len().saturating_add(detail.len()),
         OrderedRecord::SubsequentSourceFailure { failure } => failure_size(failure),
         OrderedRecord::SourceFailed {
@@ -138,12 +140,14 @@ fn convert(
     };
     let converted = match record {
         OrderedRecord::Value {
+            receipt,
             member,
             ordinal,
             value,
             delivery,
             provenance,
         } => OrderedIngressRecord::Value {
+            receipt,
             member_id: member.member_id,
             membership: membership(member),
             ordinal,

@@ -61,6 +61,7 @@ async fn one_recording_contains_independent_selectors() {
             .find(|(instance, _)| instance.characteristic_uuid == characteristic)
             .unwrap();
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: instance.clone(),
             epoch: *epoch,
             value: vec![value],

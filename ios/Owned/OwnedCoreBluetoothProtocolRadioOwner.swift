@@ -683,12 +683,12 @@ extension OwnedCoreBluetoothProtocolRadio {
   }
 
   /// Snapshot bytes and provenance before any deferred callback can mutate them.
-  func admitOrderedCharacteristicValue(address: CharacteristicAddress, value: Data) {
+  func admitOrderedCharacteristicValue(address: CharacteristicAddress, value: Data, receipt: OwnedNotificationReceipt = .capture()) {
     dispatchPrecondition(condition: .onQueue(queue))
     guard let source = orderedSources[address.peerIdentifier] else { return }
     let route = orderedRoute(for: address)
     let provenance: OwnedOrderedNotificationIngress.Provenance = pendingRead[address] == nil ? .notification : .readOrNotification
-    let settle = source.reserveValue(route: route, bytes: value, provenance: provenance)
+    let settle = source.reserveValue(route: route, bytes: value, provenance: provenance, receipt: receipt)
     if let gate = orderedGraphPermitGates[address.peerIdentifier] {
       if !gate.enqueue(bytes: value.count, reject: { settle(false) }, { settle(true) }) { gate.breakForOverflow() }
     } else { settle(true) }

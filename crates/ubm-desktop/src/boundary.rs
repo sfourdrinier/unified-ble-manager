@@ -1279,6 +1279,7 @@ pub enum RadioEvent {
     },
     /// Native callback value with explicit provenance and no invented receipt timestamp.
     NotificationWithProvenance {
+        receipt: Option<ubm_core::central::NotificationReceipt>,
         peer_id: String,
         service_uuid: String,
         service_occurrence: u64,
@@ -3087,6 +3088,17 @@ impl Default for FakeRadio {
     }
 }
 
+impl RadioEvent {
+    fn notification_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Notification { value, .. }
+            | Self::NotificationWithReceipt { value, .. }
+            | Self::NotificationWithProvenance { value, .. } => Some(value.len() as u64),
+            _ => None,
+        }
+    }
+}
+
 impl FakeRadio {
     /// Inject a bounded failure observation into one synthetic source owner.
     pub fn stage_ordered_failure_observation(
@@ -3653,9 +3665,8 @@ impl FakeRadio {
         self.fake_admit_event(&event)?;
         let seq = state.seq.saturating_add(1);
         state.seq = seq;
-        match event {
-            RadioEvent::Notification { ref value, .. } => {
-                let value_len = value.len() as u64;
+        match event.notification_bytes() {
+            Some(value_len) => {
                 if state.data.len() >= FAKE_DATA_CAP
                     || state.data_bytes.saturating_add(value_len) > FAKE_DATA_BYTES
                 {
@@ -3665,12 +3676,12 @@ impl FakeRadio {
                 state.data_bytes = state.data_bytes.saturating_add(value_len);
                 state.data.push_back((seq, event));
             }
-            control => {
+            None => {
                 if state.control.len() >= FAKE_CONTROL_CAP {
                     state.dropped_control = state.dropped_control.saturating_add(1);
                     return Ok(());
                 }
-                state.control.push_back((seq, control));
+                state.control.push_back((seq, event));
             }
         }
         drop(state);
@@ -4702,7 +4713,7 @@ impl RadioBoundary for FakeRadio {
         if let Some(mut records) = s.buffered.remove(&l.collection_id) {
             while let Some(record) = records.pop_front() {
                 match record {
-                    crate::fake_ordered_source::FakeRecord::Value(m, o, v, p) => {
+                    crate::fake_ordered_source::FakeRecord::Value(m, o, v, p, receipt) => {
                         s.registry
                             .admit_value(
                                 &source,
@@ -4711,6 +4722,7 @@ impl RadioBoundary for FakeRadio {
                                 &v,
                                 ubm_core::ordered_notifications::ObservedDelivery::Unknown,
                                 p,
+                                receipt,
                             )
                             .map_err(|e| DesktopError::subscribe_failed(format!("{e:?}")))?;
                     }
@@ -6123,8 +6135,7 @@ impl RadioBoundary for FakeRadio {
                         return Some(event);
                     }
                     let (_, event) = state.data.pop_front().expect("data head");
-                    if let RadioEvent::Notification { ref value, .. } = event {
-                        let len = value.len() as u64;
+                    if let Some(len) = event.notification_bytes() {
                         state.data_bytes = state.data_bytes.saturating_sub(len);
                     }
                     return Some(event);

@@ -25,7 +25,7 @@ export const EXPECTED_NATIVE_BUILD_IDENTITY: ExpectedNativeBuildIdentity = Objec
   contractRevision: 'C-UBM.0.1.2-DRAFT',
   bindings: Object.freeze({
     napi: Object.freeze({
-      sourceDigest: '08a26b4ea40308e3ef6c23284660628556c384d50555406a9c3135ba19fae47e',
+      sourceDigest: 'b72ca3b3de7682596742983a2e1071d81b97b580340be151f7f82cbf0e18f04d',
       bindingSchema: 'd214dcb3553ff360832a846422bc81536f6f75df0e7ae7b250c4c611fbe08f43',
       targets: Object.freeze([
         'aarch64-apple-darwin',
@@ -36,13 +36,13 @@ export const EXPECTED_NATIVE_BUILD_IDENTITY: ExpectedNativeBuildIdentity = Objec
       ])
     }),
     jni: Object.freeze({
-      sourceDigest: '895430d08408305fca03b24a1459cf90793ee4355eb0e700641daf6ad4308e1c',
-      bindingSchema: 'bdef7f061f434722ed2c2dbaab208b9bcec1b7b22e00e721867941d8293011c3',
+      sourceDigest: '1f68a9ad3d916dccc240e32c9f41e7f6c3e7a9fb52817e4b067dbb1b1cae561c',
+      bindingSchema: 'fd907eb58f4ab4aafb5ca87e8dd11c59850b03a631581cf954bc620869ca445a',
       targets: Object.freeze(['armv7-linux-androideabi', 'aarch64-linux-android', 'x86_64-linux-android'])
     }),
     uniffi: Object.freeze({
-      sourceDigest: '820b6ae9e0e0b597087de72e763e8991f611e251e3e7e9bbba9f882c4ece746b',
-      bindingSchema: '61020e202cef350ca4a2882b055ba34ee3161a08af48e72049f2e378332df06a',
+      sourceDigest: '705fb35d8d11823ea7b5b5fa614e0badab0beed8563c529a2aa7c1bb2388767d',
+      bindingSchema: 'adbc1a6a01fe319071896e7eb36adbc35a982ce75d68330eeca8aa2b6e17816c',
       targets: Object.freeze([
         'aarch64-apple-ios',
         'aarch64-apple-ios-sim',

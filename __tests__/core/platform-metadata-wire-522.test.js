@@ -1,3 +1,4 @@
+// __tests__/core/platform-metadata-wire-522.test.js
 const { contractError } = require('../../src/backend-contract/errors')
 const { BleError } = require('../../src/public/errors')
 const { decodeOrderedMarkerWriteStatus } = require('../../src/core/ordered-marker-wire')
@@ -155,41 +156,40 @@ function batch(version, failure) {
     })
   return { token: 'token', records: [row], bytes: Buffer.byteLength(JSON.stringify(row)), more: false }
 }
-test('prepared v2 preserves entries; v1 and unknown versions reject before any acknowledgement', async () => {
+test('prepared v2 and v3 preserve entries; v1 and unknown versions reject entries before acknowledgement', async () => {
   const failure = nativeFailure()
   failure.platformMetadata = { same: { kind: 'text', value: 'map-only' } }
   let prepared = batch(2, failure)
   const acknowledge = jest.fn()
   const controller = createContinuationRecordingController({ prepare: async () => prepared, acknowledge })
-  const result = await controller.prepareOrdered('r', { maxItems: 2, maxBytes: 1048576 })
-  expect(result.records[0].record.reason.failure.platformMetadataEntries).toEqual(entries)
-  for (const version of [1, 3]) {
+  const prepare = () => controller.prepareOrdered('r', { maxItems: 2, maxBytes: 1048576 })
+  for (const version of [2, 3]) {
     prepared = batch(version, failure)
-    await expect(controller.prepareOrdered('r', { maxItems: 2, maxBytes: 1048576 })).rejects.toMatchObject({
-      code: 'protocol.malformed'
+    const result = await prepare()
+    expect(result.records[0].record.reason.failure.platformMetadataEntries).toEqual(entries)
+    prepared = batch(version, {
+      ...failure,
+      platformMetadataEntries: [{ key: 'bad', value: { kind: 'int', value: '-0' } }]
     })
-    expect(acknowledge).not.toHaveBeenCalled()
+    await expect(prepare()).rejects.toMatchObject({ code: 'protocol.malformed' })
   }
-  prepared = batch(2, { ...failure, platformMetadataEntries: [{ key: 'bad', value: { kind: 'int', value: '-0' } }] })
-  await expect(controller.prepareOrdered('r', { maxItems: 2, maxBytes: 1048576 })).rejects.toMatchObject({
-    code: 'protocol.malformed'
-  })
-  expect(acknowledge).not.toHaveBeenCalled()
+  for (const version of [1, 4]) {
+    prepared = batch(version, failure)
+    await expect(prepare()).rejects.toMatchObject({ code: 'protocol.malformed' })
+  }
   const old = { ...failure }
   delete old.platformMetadataEntries
   prepared = batch(1, old)
-  expect(
-    (await controller.prepareOrdered('r', { maxItems: 2, maxBytes: 1048576 })).records[0].record.reason.failure
-  ).not.toHaveProperty('platformMetadataEntries')
+  expect((await prepare()).records[0].record.reason.failure).not.toHaveProperty('platformMetadataEntries')
   expect(acknowledge).not.toHaveBeenCalled()
 })
 
 test('explicitly empty sequences remain present on both boundaries', () => {
   const marker = nativeFailure()
   marker.platformMetadataEntries = []
-  expect(decodeOrderedMarkerWriteStatus({ state: 'rejected', error: marker }, 2).error.platform.metadataEntries).toEqual(
-    []
-  )
+  expect(
+    decodeOrderedMarkerWriteStatus({ state: 'rejected', error: marker }, 2).error.platform.metadataEntries
+  ).toEqual([])
   const detail = platform()
   detail.metadataEntries = []
   const encoded = encodeNativeContinuationFailure(contractError('platform.failure', 'gatt', 'write', detail))

@@ -5521,6 +5521,7 @@ mod tests {
                 RadioCompletion::OrderedRecords {
                     batch_id: Some(1),
                     records: vec![crate::OrderedRecord::Value {
+                        receipt: None,
                         member: members[0],
                         ordinal: u64::MAX,
                         value: vec![7],

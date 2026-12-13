@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
 import android.content.Context
@@ -15,6 +16,10 @@ import android.content.IntentFilter
 import com.sfourdrinier.unifiedblemanager.rustcore.OwnedOrderedGroupPort
 import com.sfourdrinier.unifiedblemanager.rustcore.OwnedRadioPort
 import com.sfourdrinier.unifiedblemanager.rustcore.GraphAuthorityPortResponse
+import com.sfourdrinier.unifiedblemanager.rustcore.CharacteristicInstance
+import com.sfourdrinier.unifiedblemanager.rustcore.OrderedGroupBridgeMapper
+import com.sfourdrinier.unifiedblemanager.rustcore.RadioPortEvents
+import com.ubm.core.MobileCoreBridge.NotificationReceipt
 import org.junit.Assert.*
 import org.junit.Test
 import org.mockito.Mockito.*
@@ -390,7 +395,7 @@ class AndroidGraphPermitTest {
     assertEquals(1, retired.nativeGraphs)
   }
 
-  private class Fixture(ownedConnection: Boolean = false) {
+  private class Fixture(ownedConnection: Boolean = false, capture: () -> NotificationReceipt = AndroidNotificationClock) {
     val peer = "AA:BB:CC:DD:EE:FF"
     val device = mock(BluetoothDevice::class.java)
     val gatt = mock(BluetoothGatt::class.java)
@@ -402,7 +407,7 @@ class AndroidGraphPermitTest {
     val manager = mock(BluetoothManager::class.java)
     val adapter = mock(BluetoothAdapter::class.java)
     val scheduled = mutableListOf<() -> Unit>()
-    val radio = OwnedAndroidGattRadio(context, post = { it(); true }, scheduleDelayed = { _, action -> scheduled.add(action); true })
+    val radio = OwnedAndroidGattRadio(context, post = { it(); true }, scheduleDelayed = { _, action -> scheduled.add(action); true }, captureReceipt = capture)
     val receiverOwner = OwnedAndroidGattRadio.ReceiverOwner()
     val connectionEvents = mutableListOf<Boolean>()
     val graph: AndroidNativeGraphIdentity
@@ -660,6 +665,42 @@ class AndroidGraphPermitTest {
     assertEquals(OwnedAndroidGattRadio.GraphPermitResult.RELEASED, f.radio.releaseGraphPermit(f.key))
     verify(f.gatt).close()
     assertEquals(OwnedAndroidGattRadio.GraphPermitResult.RELEASED, f.radio.releaseGraphPermit(f.key))
+  }
+
+  @Suppress("DEPRECATION")
+  @Test fun callbackReceiptSurvivesGraphDeferralAndIsSharedAcrossOrdinaryAndRetriedOrderedDrains() {
+    val first = NotificationReceipt(123.0, 5.25, "android-test")
+    val second = NotificationReceipt(100.0, 6.75, "android-test")
+    val receipts = ArrayDeque(listOf(first, second))
+    val f = Fixture(capture = { receipts.removeFirst() })
+    val descriptor = mock(BluetoothGattDescriptor::class.java)
+    doReturn(0x10).`when`(f.characteristic).properties
+    doReturn(descriptor).`when`(f.characteristic).getDescriptor(OwnedAndroidGattRadio.CCCD_UUID)
+    doReturn(f.characteristic).`when`(descriptor).characteristic
+    doReturn(true).`when`(f.gatt).setCharacteristicNotification(f.characteristic, true)
+    doReturn(true).`when`(f.gatt).writeDescriptor(descriptor)
+    val events = mock(RadioPortEvents::class.java)
+    val port = OwnedRadioPort(f.radio) {}
+    port.setEvents(events)
+    val instance = CharacteristicInstance(f.peer, f.serviceId.toString(), 0, f.characteristicId.toString(), 0)
+    val opened = port.orderedOpen(2u, f.graph, mapOf(1uL to instance), 2, 2) { _, _ -> }
+    port.setNotification(instance, true, "notification", 7) { assertTrue(it.isSuccess) }
+    val callback = f.radio.nativeGattCallback()
+    callback.onDescriptorWrite(f.gatt, descriptor, BluetoothGatt.GATT_SUCCESS)
+    assertEquals(OwnedAndroidGattRadio.GraphPermitResult.ACQUIRED, f.radio.acquireGraphPermit(f.key))
+    callback.onCharacteristicChanged(f.gatt, f.characteristic, byteArrayOf(1))
+    doReturn(byteArrayOf(2)).`when`(f.characteristic).value
+    callback.onCharacteristicChanged(f.gatt, f.characteristic)
+    assertTrue("both receipts sampled before the gate opens", receipts.isEmpty())
+    assertTrue(port.orderedDrain(opened.generation, 2u).records.isEmpty())
+    assertEquals(OwnedAndroidGattRadio.GraphPermitResult.RELEASED, f.radio.releaseGraphPermit(f.key))
+    val ordinary = mockingDetails(events).invocations.filter { it.method.name == "onNotification" }
+    assertEquals(listOf(first, second), ordinary.map { it.arguments[3] })
+    repeat(2) {
+      val batch = OrderedGroupBridgeMapper.records(port.orderedDrain(opened.generation, 2u))
+      assertEquals(listOf(first, second), batch.records.map { it.receipt })
+      assertEquals(listOf<Byte>(1, 2), batch.records.map { it.value.single() })
+    }
   }
 
   @Test fun ownerFenceInvalidatesPermitButRetainsDeferredValueAndExactReceipt() {

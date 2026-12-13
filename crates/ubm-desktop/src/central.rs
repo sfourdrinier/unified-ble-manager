@@ -1268,6 +1268,7 @@ pub enum NotificationPoll {
 #[derive(Debug, Clone)]
 pub enum OrderedIngressRecord {
     Value {
+        receipt: Option<ubm_core::central::NotificationReceipt>,
         member_id: u64,
         membership: ubm_core::ordered_notifications::Membership,
         ordinal: u64,
@@ -3713,6 +3714,10 @@ impl<B: RadioBoundary> DesktopCentral<B> {
 
     /// Claim an exact occurrence under the same source-order lock as close.
     /// On refusal the producer receives the original record back.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Refusal hands the producer its original record back for retry without allocating under source pressure."
+    )]
     pub fn retain_mobile_ordered_occurrence(
         &self,
         collection_id: u64,
@@ -4066,6 +4071,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             }
             match record {
                 OrderedIngressRecord::Value {
+                    receipt,
                     member_id,
                     membership,
                     ordinal,
@@ -4086,6 +4092,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                         &value,
                         delivery,
                         provenance,
+                        receipt,
                     )?;
                 }
                 OrderedIngressRecord::Marker { marker_id, ordinal } => {
@@ -14305,11 +14312,11 @@ async fn scan_loop<B: RadioBoundary>(inner: Arc<Inner<B>>, mut stop: watch::Rece
                         )
                         .await;
                     }
-                    Some(RadioEvent::NotificationWithProvenance { peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence, epoch, value, provenance, source_generation, source_ordinal }) => {
-                        deliver_with_provenance(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, ubm_core::central::NotificationSource { provenance, generation: source_generation, ordinal: source_ordinal }).await;
+                    Some(RadioEvent::NotificationWithProvenance { receipt, peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence, epoch, value, provenance, source_generation, source_ordinal }) => {
+                        deliver_with_evidence(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, receipt, Some(ubm_core::central::NotificationSource { provenance, generation: source_generation, ordinal: source_ordinal })).await;
                     }
                     Some(RadioEvent::NotificationWithReceipt { peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence, epoch, value, receipt }) => {
-                        deliver_with_receipt(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, Some(receipt)).await;
+                        deliver_with_evidence(&inner, (peer_id, service_uuid, service_occurrence, characteristic_uuid, characteristic_occurrence), epoch, value, Some(receipt), None).await;
                     }
                 }
             }
@@ -16055,15 +16062,16 @@ async fn deliver<B: RadioBoundary>(
     epoch: u64,
     value: Vec<u8>,
 ) {
-    deliver_with_receipt(inner, scope, epoch, value, None).await;
+    deliver_with_evidence(inner, scope, epoch, value, None, None).await;
 }
 
-async fn deliver_with_receipt<B: RadioBoundary>(
+async fn deliver_with_evidence<B: RadioBoundary>(
     inner: &Arc<Inner<B>>,
     scope: InstanceKey,
     epoch: u64,
     value: Vec<u8>,
     receipt: Option<ubm_core::central::NotificationReceipt>,
+    source: Option<ubm_core::central::NotificationSource>,
 ) {
     let routed = inner.subscriptions.lock().await.get(&scope).copied();
     let Some((path_index, routing_epoch)) = routed else {
@@ -16078,47 +16086,37 @@ async fn deliver_with_receipt<B: RadioBoundary>(
     {
         return;
     }
+    if receipt.as_ref().is_some_and(|stamp| !stamp.is_valid()) {
+        notification_source_failed(
+            inner,
+            scope,
+            epoch,
+            contract_error(
+                BleErrorCode::ProtocolMalformed,
+                BleErrorDomain::Gatt,
+                "gatt.notification.receipt",
+            ),
+        )
+        .await;
+        return;
+    }
     let delivered = {
         let mut core = inner.core.lock().await;
-        match receipt {
-            Some(receipt) => core
+        match (source, receipt) {
+            (Some(source), receipt) => core
+                .deliver_notification_value_with_provenance(
+                    path_index,
+                    &value,
+                    source,
+                    receipt.as_ref(),
+                )
+                .is_ok(),
+            (None, Some(receipt)) => core
                 .deliver_notification_value_with_receipt(path_index, &value, receipt)
                 .is_ok(),
-            None => core.deliver_notification_value(path_index, &value).is_ok(),
+            (None, None) => core.deliver_notification_value(path_index, &value).is_ok(),
         }
     };
-    if delivered {
-        let _ = inner.native_wake.send(());
-        if inner.observer.is_some() {
-            inner.signal(CentralSignal::Value { scope, value });
-        }
-    }
-}
-
-async fn deliver_with_provenance<B: RadioBoundary>(
-    inner: &Arc<Inner<B>>,
-    scope: InstanceKey,
-    epoch: u64,
-    value: Vec<u8>,
-    provenance: ubm_core::central::NotificationSource,
-) {
-    let routed = inner.subscriptions.lock().await.get(&scope).copied();
-    let Some((path, current)) = routed else {
-        return;
-    };
-    if epoch != current
-        || lock_std(&inner.notification_failures)
-            .get(&path)
-            .is_some_and(|failure| failure.epoch == epoch)
-    {
-        return;
-    }
-    let delivered = inner
-        .core
-        .lock()
-        .await
-        .deliver_notification_value_with_provenance(path, &value, provenance)
-        .is_ok();
     if delivered {
         let _ = inner.native_wake.send(());
         if inner.observer.is_some() {
@@ -21255,16 +21253,17 @@ mod adapter_tests {
         assert_eq!(members.len(), 2);
         super::lock_std(&central.inner.peer_notification_sources).insert("peer".into(), 8);
         for (index, (scope, epoch)) in members.iter().enumerate() {
-            super::deliver_with_provenance(
+            super::deliver_with_evidence(
                 &central.inner,
                 scope.clone(),
                 *epoch,
                 vec![1],
-                ubm_core::central::NotificationSource {
+                None,
+                Some(ubm_core::central::NotificationSource {
                     provenance: ubm_core::central::NotificationProvenance::ReadOrNotification,
                     generation: 8,
                     ordinal: index as u64 + 1,
-                },
+                }),
             )
             .await;
         }
@@ -22483,6 +22482,62 @@ mod adapter_tests {
                 .unwrap(),
             super::NotificationPoll::SourceFailed(_)
         ));
+        central.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn malformed_callback_clocks_fail_only_the_current_route() {
+        let central = open().await;
+        ready_peer(&central, "peer", vec![hrm_service(), second_hrm_service()]).await;
+        for occurrence in 0..2 {
+            let selector = hrm_selector(occurrence);
+            central
+                .subscribe("peer", &selector, "live", None, OpControl::unbounded())
+                .await
+                .unwrap();
+            let (scope, epoch) = central.boundary().enable_epochs().pop().unwrap();
+            let source = (occurrence == 1).then_some(ubm_core::central::NotificationSource {
+                provenance: ubm_core::central::NotificationProvenance::Notification,
+                generation: 8,
+                ordinal: 1,
+            });
+            let invalid = ubm_core::central::NotificationReceipt {
+                received_at_utc_ms: 100.5,
+                received_at_monotonic_ms: -1.0,
+                clock_id: "broken".into(),
+            };
+            super::deliver_with_evidence(
+                &central.inner,
+                scope.clone(),
+                epoch.wrapping_add(1),
+                vec![0],
+                Some(invalid.clone()),
+                source,
+            )
+            .await;
+            super::deliver(&central.inner, scope.clone(), epoch, vec![1]).await;
+            super::deliver_with_evidence(
+                &central.inner,
+                scope.clone(),
+                epoch,
+                vec![2],
+                Some(invalid),
+                source,
+            )
+            .await;
+            super::deliver(&central.inner, scope, epoch, vec![3]).await;
+            assert_eq!(
+                central
+                    .poll_notification("peer", &selector, "live")
+                    .await
+                    .unwrap(),
+                super::NotificationPoll::Value(vec![1])
+            );
+            assert!(
+                matches!(central.poll_notification("peer", &selector, "live").await.unwrap(),
+                super::NotificationPoll::SourceFailed(error) if error.code_str() == "protocol.malformed")
+            );
+        }
         central.shutdown().await;
     }
 
@@ -26073,6 +26128,7 @@ mod adapter_tests {
                 .unwrap();
         }
         let value = |ordinal| Ingress::Value {
+            receipt: None,
             member_id: 5,
             membership,
             ordinal,
@@ -26091,6 +26147,7 @@ mod adapter_tests {
                 101,
                 &source,
                 RetainedRecord::Value {
+                    receipt: None,
                     membership,
                     ordinal: 2,
                     value: vec![2; 9],
@@ -26369,6 +26426,7 @@ mod adapter_tests {
         }
         wake.notified().await;
         let value = |ordinal, bytes: Vec<u8>| Ingress::Value {
+            receipt: None,
             member_id: 5,
             membership,
             ordinal,
@@ -26485,7 +26543,7 @@ mod adapter_tests {
         for id in [101, 102] {
             for (ordinal, expected) in [(4, vec![1, 2]), (9, vec![3, 4])] {
                 assert!(
-                    matches!(central.poll_mobile_ordered_ingress(id, &source).unwrap(), Poll::Record(Record::Value { ordinal: actual, member: 5, membership: actual_member, value, delivery: ObservedDelivery::Indication, provenance: NotificationProvenance::Notification }) if actual == ordinal && actual_member == membership && value == expected)
+                    matches!(central.poll_mobile_ordered_ingress(id, &source).unwrap(), Poll::Record(Record::Value { ordinal: actual, member: 5, membership: actual_member, value, delivery: ObservedDelivery::Indication, provenance: NotificationProvenance::Notification, receipt: None }) if actual == ordinal && actual_member == membership && value == expected)
                 );
             }
             assert!(matches!(
@@ -26665,6 +26723,7 @@ mod adapter_tests {
                 .is_err()
         );
         let oversized = || super::OrderedIngressRecord::Value {
+            receipt: None,
             member_id: 5,
             membership,
             ordinal: 1,
@@ -26704,6 +26763,7 @@ mod adapter_tests {
                 11,
                 &source,
                 super::OrderedIngressRecord::Value {
+                    receipt: None,
                     member_id: 5,
                     membership,
                     ordinal: u64::MAX,
@@ -26923,6 +26983,7 @@ mod adapter_tests {
                 17,
                 &source,
                 super::OrderedIngressRecord::Value {
+                    receipt: None,
                     member_id: 1,
                     membership,
                     ordinal: 1,
@@ -32473,8 +32534,25 @@ mod adapter_tests {
             (state.claims[0].scope.clone(), state.claims[0].epoch)
         };
         central
+            .subscribe(
+                "overflow-group",
+                &hrm_selector(0),
+                "live",
+                None,
+                OpControl::budget_ms(5000),
+            )
+            .await
+            .unwrap();
+        let stamp = ubm_core::central::NotificationReceipt {
+            received_at_utc_ms: -10.125,
+            received_at_monotonic_ms: 25.375,
+            clock_id: "before-reset".into(),
+        };
+        let mut wakes = central.native_wakes();
+        central
             .boundary()
-            .push_event(RadioEvent::Notification {
+            .push_event(RadioEvent::NotificationWithReceipt {
+                receipt: stamp.clone(),
                 peer_id: scope.0,
                 service_uuid: scope.1,
                 service_occurrence: scope.2,
@@ -32484,6 +32562,32 @@ mod adapter_tests {
                 value: vec![42],
             })
             .expect("synthetic event admission failed");
+        let live = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let item = central
+                    .poll_notification("overflow-group", &hrm_selector(0), "live")
+                    .await
+                    .unwrap();
+                if item != crate::NotificationPoll::Empty {
+                    return item;
+                }
+                // Wakes coalesce across ordinary and ordered subscribers. The FIFO
+                // above is authoritative even if multiple wake edges arrived.
+                assert!(!matches!(
+                    wakes.recv().await,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)
+                ));
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            live,
+            crate::NotificationPoll::ValueWithReceipt {
+                value: vec![42],
+                receipt: stamp.clone()
+            }
+        );
         central
             .boundary()
             .stage_ordered_source_loss("overflow-group", Some(3))
@@ -32519,7 +32623,7 @@ mod adapter_tests {
             .await
             .unwrap();
         assert!(
-            matches!(&delivery.poll, Poll::Record(Record::Value { value, .. }) if value == &[42])
+            matches!(&delivery.poll, Poll::Record(Record::Value { value, receipt: Some(r), .. }) if value == &[42] && r == &stamp)
         );
         assert_eq!(
             central

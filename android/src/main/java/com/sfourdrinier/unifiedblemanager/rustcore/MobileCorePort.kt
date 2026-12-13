@@ -211,7 +211,7 @@ interface MobileCorePort {
   fun ingestConnection(peerId: String, connected: Boolean, status: Int?): Int
   fun ingestConnectionForGeneration(peerId: String, expectedGeneration: String, connected: Boolean, status: Int?): Int
   fun ingestServicesChanged(peerId: String): Int
-  fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int
+  fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int
   fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure): Int
   fun ingestAdapterState(state: AdapterFacts): Int
   fun ingestScanFailed(detail: String): Int
@@ -444,15 +444,16 @@ object JniMobileCorePort : MobileCorePort {
 
   override fun ingestServicesChanged(peerId: String): Int = MobileCoreBridge.nativeIngestServicesChanged(peerId)
 
-  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int =
-    MobileCoreBridge.nativeIngestNotification(
+  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int =
+    MobileCoreBridge.nativeIngestNotificationWithReceipt(
       instance.peerId,
       instance.serviceUuid,
       instance.serviceOccurrence,
       instance.characteristicUuid,
       instance.characteristicOccurrence,
       epoch,
-      value
+      value,
+      receipt
     )
 
   override fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure): Int =
@@ -815,15 +816,16 @@ class JniBoundMobileCorePort(
 
   override fun ingestServicesChanged(peerId: String): Int = MobileCoreBridge.nativeIngestServicesChangedForBinding(binding(), peerId)
 
-  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray): Int =
-    MobileCoreBridge.nativeIngestNotificationForBinding(binding(),
+  override fun ingestNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt): Int =
+    MobileCoreBridge.nativeIngestNotificationWithReceiptForBinding(binding(),
       instance.peerId,
       instance.serviceUuid,
       instance.serviceOccurrence,
       instance.characteristicUuid,
       instance.characteristicOccurrence,
       epoch,
-      value
+      value,
+      receipt
     )
 
   override fun ingestNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure): Int =

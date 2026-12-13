@@ -1438,6 +1438,9 @@ pub(crate) struct HostInner {
     scan_ingress: Mutex<ScanIngress>,
     pub routes: Mutex<HashMap<InstanceKey, Vec<Route>>>,
     pending_recordings: Mutex<HashMap<(u64, String), RecordedRoute>>,
+    #[cfg(debug_assertions)]
+    recorded_cutoff_probe:
+        Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
     recorded_drops_settled: AtomicU64,
     recorded_drops_notify: Notify,
     pub directory: Mutex<BTreeMap<String, PeerInfo>>,
@@ -4219,6 +4222,17 @@ impl HostInner {
                 )
             })?;
         let ingress_fence = self.radio.fence_ingress().await?;
+        #[cfg(debug_assertions)]
+        {
+            let probe = lock(&self.recorded_cutoff_probe).take();
+            if let Some(entered) = probe {
+                let (resume, resumed) = tokio::sync::oneshot::channel();
+                if entered.send(resume).is_ok() {
+                    // Dropping the test handle also resumes cleanup.
+                    let _ = resumed.await;
+                }
+            }
+        }
         let central = self.central.clone();
         let peer = scope.0.clone();
         let selector = selector.clone();
@@ -4270,13 +4284,13 @@ impl HostInner {
                     NotificationPoll::ValueWithReceipt { value, receipt } => {
                         let impact = RecordedLoss { items: 1, bytes: Some(value.len() as u64) };
                         Some((serde_json::json!({"t":"value", "consumer":consumer,
-                            "valueB64":wire::encode_base64(&value), "delivery":delivery, "receipt":receipt_value(receipt)}), impact))
+                            "valueB64":wire::encode_base64(&value), "delivery":delivery, "receipt":ubm_desktop::ordered_wire::notification_receipt(&receipt)}), impact))
                     }
                     NotificationPoll::ValueWithProvenance { value, receipt, provenance, source_generation, source_ordinal } => {
                         let impact = RecordedLoss { items: 1, bytes: Some(value.len() as u64) };
                         let mut record = serde_json::json!({"t":"value", "consumer":consumer,
                             "valueB64":wire::encode_base64(&value), "delivery":delivery, "provenance":provenance.as_str(), "sourceGeneration":source_generation.to_string(), "sourceOrdinal":source_ordinal.to_string()});
-                        if let Some(receipt) = receipt { record["receipt"] = receipt_value(receipt); }
+                        if let Some(receipt) = receipt { record["receipt"] = ubm_desktop::ordered_wire::notification_receipt(&receipt); }
                         Some((record, impact))
                     }
                     NotificationPoll::PeerSourceLoss { peer_id, generation, skipped_records } => {
@@ -4541,7 +4555,10 @@ impl HostInner {
                             ("consumer", Value::from(route.consumer.as_str())),
                             ("valueB64", Value::from(wire::encode_base64(&bytes))),
                             ("delivery", Value::from(route.delivery)),
-                            ("receipt", receipt_value(receipt)),
+                            (
+                                "receipt",
+                                ubm_desktop::ordered_wire::notification_receipt(&receipt),
+                            ),
                         ]));
                     }
                     Ok(NotificationPoll::ValueWithProvenance {
@@ -4569,7 +4586,8 @@ impl HostInner {
                             ("sourceOrdinal", Value::from(source_ordinal.to_string())),
                         ]);
                         if let Some(receipt) = receipt {
-                            record["receipt"] = receipt_value(receipt);
+                            record["receipt"] =
+                                ubm_desktop::ordered_wire::notification_receipt(&receipt);
                         }
                         records.push(record);
                     }
@@ -6135,18 +6153,6 @@ fn native_receipt(inner: &HostInner) -> ubm_core::central::NotificationReceipt {
     }
 }
 
-fn receipt_value(receipt: ubm_core::central::NotificationReceipt) -> Value {
-    object(vec![
-        ("receivedAtUtcMs", Value::from(receipt.received_at_utc_ms)),
-        (
-            "receivedAtMonotonicMs",
-            Value::from(receipt.received_at_monotonic_ms),
-        ),
-        ("clockId", Value::from(receipt.clock_id)),
-        ("origin", Value::from("native")),
-    ])
-}
-
 async fn pump(host: Weak<HostInner>, signals: Arc<Signals>) {
     loop {
         while let Some(signal) = signals.pop() {
@@ -6987,6 +6993,8 @@ impl MobileHost {
             scan_ingress: Mutex::new(ScanIngress::default()),
             routes: Mutex::new(HashMap::new()),
             pending_recordings: Mutex::new(HashMap::new()),
+            #[cfg(debug_assertions)]
+            recorded_cutoff_probe: Mutex::new(None),
             recorded_drops_settled: AtomicU64::new(0),
             recorded_drops_notify: Notify::new(),
             directory: Mutex::new(BTreeMap::new()),
@@ -7412,6 +7420,7 @@ impl MobileHost {
                 inner.radio.push_event(RadioEvent::ServicesChanged(peer_id))
             }
             RadioIngress::Notification {
+                receipt,
                 instance,
                 epoch,
                 value,
@@ -7420,7 +7429,13 @@ impl MobileHost {
                 canonical_uuid(&instance.characteristic_uuid),
             ) {
                 (Ok(service_uuid), Ok(characteristic_uuid)) => {
-                    let receipt = native_receipt(inner);
+                    // Direct Rust radios can submit at ingress. Platform adapters stamp
+                    // before deferral, so never resample their callback at drain time.
+                    let receipt = receipt.unwrap_or_else(|| native_receipt(inner));
+                    if !receipt.is_valid() {
+                        inner.radio.note_drop(IngressClass::Notification);
+                        return IngressStatus::Dropped(IngressClass::Notification);
+                    }
                     inner.radio.push_event(RadioEvent::NotificationWithReceipt {
                         peer_id: instance.peer_id,
                         service_uuid,
@@ -7544,6 +7559,21 @@ impl MobileHost {
             Ok(()) => IngressStatus::Accepted,
             Err(class) => IngressStatus::Dropped(class),
         }
+    }
+
+    /// Pause the next recorded unsubscribe while its ingress fence is owned.
+    /// The test can now inject a post-cutoff callback without racing teardown.
+    #[cfg(debug_assertions)]
+    pub fn pause_next_recorded_cutoff(
+        &self,
+    ) -> tokio::sync::oneshot::Receiver<tokio::sync::oneshot::Sender<()>> {
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        assert!(
+            lock(&self.inner.recorded_cutoff_probe)
+                .replace(entered)
+                .is_none()
+        );
+        waiting
     }
 
     /// Whether the debug-only observation sees an ingress fence held.
@@ -8975,6 +9005,7 @@ mod signal_tests {
         assert!(!host.recorded_ingress_paused());
         drop(held_order);
         host.ingest(crate::RadioIngress::Notification {
+            receipt: None,
             instance: crate::Instance {
                 peer_id: POLAR.into(),
                 service_uuid: HR_SERVICE.into(),
@@ -10868,6 +10899,7 @@ mod signal_tests {
             .expect("new notification epoch");
         assert_eq!(
             host.ingest(crate::RadioIngress::Notification {
+                receipt: None,
                 instance: crate::Instance {
                     peer_id: POLAR.into(),
                     service_uuid: HR_SERVICE.into(),

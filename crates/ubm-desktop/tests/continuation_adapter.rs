@@ -1016,6 +1016,7 @@ async fn native_collection_and_replayable_claim_need_no_ui() {
     central
         .boundary()
         .push_event(RadioEvent::NotificationWithProvenance {
+            receipt: None,
             peer_id: PEER.into(),
             service_uuid: SERVICE.into(),
             service_occurrence: 0,
@@ -1114,6 +1115,11 @@ async fn native_collection_and_replayable_claim_need_no_ui() {
     central
         .boundary()
         .push_event(RadioEvent::NotificationWithProvenance {
+            receipt: Some(ubm_core::central::NotificationReceipt {
+                received_at_utc_ms: -16.25,
+                received_at_monotonic_ms: 27.5,
+                clock_id: "source".into(),
+            }),
             peer_id: PEER.into(),
             service_uuid: SERVICE.into(),
             service_occurrence: 0,
@@ -1155,7 +1161,7 @@ async fn native_collection_and_replayable_claim_need_no_ui() {
     assert!(
         records
             .iter()
-            .any(|r| r["t"] == "value" && r["provenance"].is_string())
+            .any(|r| r["t"] == "value" && r["provenance"] == "read-or-notification" && r["sourceOrdinal"] == "43" && r["receipt"] == serde_json::json!({"receivedAtUtcMs":-16.25, "receivedAtMonotonicMs":27.5, "clockId":"source","origin":"native"}))
     );
     assert_eq!(
         executor

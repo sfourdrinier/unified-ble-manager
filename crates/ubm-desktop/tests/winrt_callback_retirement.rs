@@ -108,6 +108,7 @@ async fn unrelated_retirement_waits_for_blocked_peer_prefix_and_overflow() {
                         service_instance: 1,
                         value: vec![7],
                         source_failure: None,
+                        receipt: None,
                         lost_before: 0,
                     }),
                 )
@@ -241,6 +242,7 @@ fn handoff_terminates_source_before_fencing_and_never_installs_candidate() {
                 service_instance: 1,
                 value: vec![byte],
                 source_failure: None,
+                receipt: None,
                 lost_before: 0,
             };
             ingress.admit(1, Some(member), NotificationEvent::Value(note))
@@ -390,6 +392,7 @@ fn shared_claim_retirement_follows_accepted_callback_in_source_queue() {
                     service_instance: 1,
                     value: vec![7],
                     source_failure: None,
+                    receipt: None,
                     lost_before: 0,
                 };
                 source

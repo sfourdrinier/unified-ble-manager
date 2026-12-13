@@ -26,10 +26,15 @@ private final class FixtureCentral: CBCentralManager {
   override func cancelPeripheralConnection(_ peripheral: CBPeripheral) {}
 }
 
-private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolRadioDelegate {
+private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolRadioDelegate, OwnedNotificationValueReceiver {
   var disconnects: [String] = []
   var states: [NSDictionary] = []
   var notifications: [(String, Data)] = []
+  var receipts: [OwnedNotificationReceipt] = []
+  func receiveNotification(_ id: String, value: Data, receipt: OwnedNotificationReceipt) {
+    notifications.append((id, value))
+    receipts.append(receipt)
+  }
   var notificationFailures: [(String, NSError)] = []
   var readiness: [String] = []
   func protocolRadioDidUpdateAdapterState(_ snapshot: NSDictionary) { states.append(snapshot) }
@@ -265,7 +270,7 @@ private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolR
       precondition(firstRead == .readOrNotification)
       precondition(queuedReadFailed, "queued reads cannot be issued behind an ambiguous completion")
       precondition(callbackObserver.notifications.count == 1 && callbackObserver.notifications[0].1 == Data([1]))
-      guard case .value(_, _, _, let firstValue, .readOrNotification) = callbackGroup.drain().first else {
+      guard case .value(_, _, _, let firstValue, .readOrNotification, _) = callbackGroup.drain().first else {
         fatalError("ambiguous value did not reach ordered ingress")
       }
       precondition(firstValue == Data([1]))
@@ -300,7 +305,7 @@ private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolR
         characteristic: callbackCharacteristic, error: nil, snapshotValue: Data([3]), snapshotIsNotifying: true, hasSnapshot: true)
       precondition(callbackObserver.notifications.last?.0 == "replacement-subscriber" &&
         callbackObserver.notifications.last?.1 == Data([3]), "reused objects deliver to the replacement subscription")
-      guard case .value(_, _, _, let replacementValue, .notification) = replacementGroup.drain().first else {
+      guard case .value(_, _, _, let replacementValue, .notification, _) = replacementGroup.drain().first else {
         fatalError("reused objects did not deliver to ordered ingress")
       }
       precondition(replacementValue == Data([3]))
@@ -571,8 +576,8 @@ private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolR
       radio.admitOrderedCharacteristicValue(address: a, value: Data([3]))
       let events = group.drain()
       precondition(events.count == 3)
-      guard case .value(let first, _, let ordinalA, let bytesA, .notification) = events[0],
-            case .value(let second, _, let ordinalB, let bytesB, .readOrNotification) = events[1],
+      guard case .value(let first, _, let ordinalA, let bytesA, .notification, _) = events[0],
+            case .value(let second, _, let ordinalB, let bytesB, .readOrNotification, _) = events[1],
             case .terminal(.serviceChanged, .uncertain, nil) = events[2] else { fatalError("events") }
       precondition(first == radio.orderedRoute(for: a) && second == radio.orderedRoute(for: b))
       precondition(ordinalA < ordinalB && bytesA == Data([1]) && bytesB == Data([2]))
@@ -613,7 +618,7 @@ private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolR
       precondition(heldGate.release(heldKey) == .released)
       let heldEvents = heldGroup.drain()
       guard heldEvents.count == 2,
-            case .value(_, _, _, let captured, .notification) = heldEvents[0],
+            case .value(_, _, _, let captured, .notification, _) = heldEvents[0],
             case .terminal(.serviceChanged, .uncertain, nil) = heldEvents[1] else { fatalError("held source ordering") }
       precondition(captured == Data([7]))
 
@@ -912,7 +917,7 @@ private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolR
     let address = CharacteristicAddress(peerIdentifier: peer,
       serviceUUID: OwnedCoreBluetoothProtocolRadioSupport.normalizedUUID("180D"), serviceOccurrence: 0,
       characteristicUUID: OwnedCoreBluetoothProtocolRadioSupport.normalizedUUID("2A37"), characteristicOccurrence: 0)
-    radio.queue.sync {
+    try radio.queue.sync {
       radio.delegate = observer
       radio.peripheralByIdentifier[peer] = replacement
       radio.servicesByPeer[peer] = [service]
@@ -947,6 +952,30 @@ private final class OverflowRadioDelegate: NSObject, OwnedCoreBluetoothProtocolR
       radio.peripheralByIdentifier[peer] = replacement
       radio.subscriptions[address] = "delegate-owner"
       radio.sharedSubscriptions[address] = ["delegate-shared"]
+      let source = OwnedOrderedNotificationSource(queue: radio.queue, generation: "callback-time")
+      let route = radio.orderedRoute(for: address)
+      let group = try OwnedOrderedNotificationIngress(queue: radio.queue, generation: source.generation,
+        members: [route], capacity: 2, byteCapacity: 2)
+      precondition(source.add(group))
+      guard let claim = source.makeClaim(route: route) else { fatalError("callback timing claim") }
+      try group.register(claim)
+      radio.orderedSources[peer] = source
+      let valueKey = OwnedOrderedGraphPermitGate.Key(peer: peer, connection: "fixture", snapshot: key.snapshot, id: 4)
+      precondition(gate.acquire(valueKey, valid: true) == .acquired)
+      characteristic.value = Data([42])
+      let before = OwnedNotificationReceipt.capture()
+      radio.peripheral(replacement, didUpdateValueFor: characteristic, error: nil)
+      let after = OwnedNotificationReceipt.capture()
+      precondition(group.drain().isEmpty && observer.receipts.isEmpty)
+      precondition(gate.release(valueKey) == .released)
+      guard case .value(_, _, _, Data([42]), .notification, let receipt?) = group.drain().first else {
+        fatalError("the deferred callback lost receipt timing")
+      }
+      precondition(receipt.receivedAtMonotonicMs >= before.receivedAtMonotonicMs &&
+                   receipt.receivedAtMonotonicMs <= after.receivedAtMonotonicMs &&
+                   receipt.clockId == before.clockId && receipt.clockId == after.clockId && !receipt.clockId.isEmpty)
+      precondition(observer.receipts == [receipt, receipt], "one callback must share its receipt across all subscriptions")
+      radio.orderedSources.removeValue(forKey: peer)
       let failure = NSError(domain: "CBDelegateFixture", code: 77)
       radio.peripheral(replacement, didUpdateValueFor: characteristic, error: failure)
       precondition(Set(observer.notificationFailures.map { $0.0 }) == ["delegate-owner", "delegate-shared"])

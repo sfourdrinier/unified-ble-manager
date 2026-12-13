@@ -6,6 +6,7 @@ import {
   snapshotPlatformMetadataEntries,
   type PlatformMetadataEntry
 } from '../backend-contract/errors'
+import { notificationReceiptFields, type NotificationReceipt } from '../backend-contract/gatt'
 import { utf8ByteLength } from '../backend-contract/serializable'
 import { isCanonicalIngressOrdinal } from './ordered-notification-contract'
 import { MAX_RECORDING_TOKEN_BYTES } from '../backend-contract/continuation-recording-bounds'
@@ -78,6 +79,8 @@ export type OrderedRecordingRecord =
       readonly bytes: Uint8Array
       readonly delivery: 'notification' | 'indication' | 'unknown'
       readonly provenance: 'notification' | 'read-or-notification' | 'unknown'
+      /** Original native ingress clocks when supplied on a v3 row. */
+      readonly receipt?: NotificationReceipt
     }
   | { readonly kind: 'marker'; readonly markerId: string; readonly ordinal: string }
   | ({ readonly kind: 'loss' } & OrderedRecordingLoss)
@@ -122,7 +125,7 @@ export type OrderedRecordingRecord =
     }
 export interface OrderedRecordingMetadata {
   readonly kind: 'ordered'
-  readonly version: 1 | 2
+  readonly version: 1 | 2 | 3
   readonly recordingId: string
   readonly peerId: string
   readonly collectionId: string
@@ -377,7 +380,9 @@ function delivery(input: unknown): 'notification' | 'indication' | 'unknown' {
   if (input !== 'notification' && input !== 'indication' && input !== 'unknown') return bad()
   return input
 }
-function record(input: unknown, version: 1 | 2): OrderedRecordingRecord {
+function record(input: unknown, rowVersion: OrderedRecordingMetadata['version']): OrderedRecordingRecord {
+  // V3 adds optional value receipts and keeps the V2 control and failure formats.
+  const version = rowVersion === 3 ? 2 : rowVersion
   const v = obj(input)
   if (v.kind === 'failure-observation') {
     if (version !== 2) return bad()
@@ -412,7 +417,16 @@ function record(input: unknown, version: 1 | 2): OrderedRecordingRecord {
     return Object.freeze({ kind: 'failure-observations-omitted', count })
   }
   if (v.kind === 'value') {
-    exact(v, ['kind', 'ordinal', 'member', 'membership', 'bytes', 'delivery', 'provenance'])
+    exact(v, [
+      'kind',
+      'ordinal',
+      'member',
+      'membership',
+      'bytes',
+      'delivery',
+      'provenance',
+      ...(rowVersion === 3 && v.receipt !== undefined ? ['receipt'] : [])
+    ])
     if (!Array.isArray(v.bytes) || !v.bytes.every(x => Number.isInteger(x) && x >= 0 && x <= 255)) return bad()
     if (v.provenance !== 'notification' && v.provenance !== 'read-or-notification' && v.provenance !== 'unknown')
       return bad()
@@ -423,7 +437,8 @@ function record(input: unknown, version: 1 | 2): OrderedRecordingRecord {
       membership: membership(v.membership),
       bytes: Uint8Array.from(v.bytes),
       delivery: delivery(v.delivery),
-      provenance: v.provenance
+      provenance: v.provenance,
+      ...notificationReceiptFields(v.receipt, bad)
     })
   }
   if (v.kind === 'marker') {
@@ -510,7 +525,8 @@ function record(input: unknown, version: 1 | 2): OrderedRecordingRecord {
 function metadata(input: unknown, recordingId: string): OrderedRecordingMetadata {
   const v = obj(input)
   exact(v, ['kind', 'version', 'recordingId', 'peerId', 'collectionId', 'sourceGeneration', 'deliveryId'])
-  if (v.kind !== 'ordered' || (v.version !== 1 && v.version !== 2) || v.recordingId !== recordingId) return bad()
+  if (v.kind !== 'ordered' || (v.version !== 1 && v.version !== 2 && v.version !== 3) || v.recordingId !== recordingId)
+    return bad()
   let generation: OrderedRecordingMetadata['sourceGeneration'] = null
   if (v.sourceGeneration !== null) {
     const g = obj(v.sourceGeneration)
@@ -564,7 +580,7 @@ export function parseOrderedRecordingBatch(
     if (previous !== 0 && ordinal !== previous + 1) return bad()
     previous = ordinal
     const context = metadata(row.metadata, recordingId)
-    if (context.version === 2 && context.deliveryId !== null) {
+    if (context.version !== 1 && context.deliveryId !== null) {
       if (deliveryIds.has(context.deliveryId)) return bad()
       deliveryIds.add(context.deliveryId)
     }

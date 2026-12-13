@@ -2427,9 +2427,9 @@ class RustRadioHostAdapter internal constructor(
       recordIngress("services-changed", core.ingestServicesChanged(peerId))
     }
 
-    override fun onNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray) = relayOwnerCallback("notification") {
+    override fun onNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt) = relayOwnerCallback("notification") {
       val routedInstance = enablements[EnablementKey(instanceKey(instance), epoch)]?.instance ?: instance
-      recordIngress("notification", core.ingestNotification(routedInstance, epoch, value))
+      recordIngress("notification", core.ingestNotification(routedInstance, epoch, value, receipt))
     }
 
     override fun onNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure) = relayOwnerCallback("notification-source-failed") {

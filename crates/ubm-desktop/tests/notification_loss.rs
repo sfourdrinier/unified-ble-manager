@@ -41,6 +41,7 @@ mod broadcast {
             service_uuid: uuid(HRM_SERVICE),
             service_instance: 0x10,
             value: vec![byte],
+            receipt: None,
             source_failure: None,
             lost_before: 0,
         }
@@ -51,8 +52,12 @@ mod broadcast {
         // The platform peripheral's bounded broadcast (btleplug uses 16 slots;
         // two here), outrun before the subscription's receiver reads.
         let (air, receiver) = tokio::sync::broadcast::channel(2);
-        for byte in 1..=5 {
-            air.send(note(byte)).expect("receiver alive");
+        let captures =
+            std::array::from_fn::<_, 5, _>(|_| btleplug::api::NotificationReceipt::capture());
+        for (byte, receipt) in (1..=5).zip(captures) {
+            let mut value = note(byte);
+            value.receipt = Some(receipt);
+            air.send(value).expect("receiver alive");
         }
         drop(air);
         let stream = btleplug::ubm::notifications_stream_from_broadcast_receiver(receiver);
@@ -89,8 +94,30 @@ mod broadcast {
             ),
             "the three overwritten values are reported before the next one: {events:?}"
         );
-        assert!(matches!(&events[1], RadioEvent::Notification { value, .. } if value == &vec![4]));
-        assert!(matches!(&events[2], RadioEvent::Notification { value, .. } if value == &vec![5]));
+        let mut previous_clock = None;
+        for ((event, sample), byte) in events[1..].iter().zip(&captures[3..]).zip([4, 5]) {
+            let RadioEvent::NotificationWithReceipt { value, receipt, .. } = event else {
+                panic!("expected the original callback receipt");
+            };
+            assert_eq!(value, &[byte]);
+            assert_eq!(
+                receipt.received_at_monotonic_ms,
+                sample.monotonic.as_secs_f64() * 1000.0
+            );
+            assert_eq!(
+                receipt.received_at_utc_ms,
+                sample
+                    .utc
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs_f64()
+                    * 1000.0
+            );
+            if let Some(clock) = previous_clock {
+                assert_eq!(clock, &receipt.clock_id);
+            }
+            previous_clock = Some(&receipt.clock_id);
+        }
     }
 }
 

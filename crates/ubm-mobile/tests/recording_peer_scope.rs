@@ -113,6 +113,7 @@ fn commit_response(host: &MobileHost, epoch: u64) {
     // Radio FIFO places this unique response after all source telemetry; await
     // execute's result to establish completed intake without polling SQLite.
     host.ingest(RadioIngress::Notification {
+        receipt: None,
         instance: Instance {
             peer_id: POLAR.into(),
             service_uuid: HR_SERVICE.into(),
@@ -195,6 +196,7 @@ async fn mobile_recording_controller_transport() {
         .unwrap();
     let notify = |counter| {
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: Instance {
                 peer_id: POLAR.into(),
                 service_uuid: HR_SERVICE.into(),
@@ -415,6 +417,7 @@ async fn sustained_recording_intake_allows_second_peer_and_control_progress() {
     for turn in 0u16..5 {
         for sequence in (turn * 50)..((turn + 1) * 50) {
             host.ingest(RadioIngress::Notification {
+                receipt: None,
                 instance: Instance {
                     peer_id: POLAR.into(),
                     service_uuid: HR_SERVICE.into(),
@@ -428,6 +431,7 @@ async fn sustained_recording_intake_allows_second_peer_and_control_progress() {
         }
         // Enqueue foreign work immediately so the source burst is still pending.
         host.ingest(RadioIngress::Notification {
+            receipt: None,
             instance: Instance {
                 peer_id: OTHER.into(),
                 service_uuid: HR_SERVICE.into(),

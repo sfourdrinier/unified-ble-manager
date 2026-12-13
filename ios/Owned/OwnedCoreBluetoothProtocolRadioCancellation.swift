@@ -661,6 +661,7 @@ extension OwnedCoreBluetoothProtocolRadio {
     peripheral: AnyObject,
     characteristic: CBCharacteristic,
     error: Error?,
+    receipt: OwnedNotificationReceipt = .capture(),
     snapshotValue: Data? = nil,
     snapshotIsNotifying: Bool? = nil,
     hasSnapshot: Bool = false
@@ -681,7 +682,7 @@ extension OwnedCoreBluetoothProtocolRadio {
     // Admit on the delegate queue before read completion or subscription fan-out.
     // CoreBluetooth does not distinguish a read response while a read is pending.
     if error == nil, let value = callbackValue {
-      admitOrderedCharacteristicValue(address: address, value: value)
+      admitOrderedCharacteristicValue(address: address, value: value, receipt: receipt)
     }
     let currentProvenance = OwnedCoreBluetoothReadNotifyProvenance.readProvenance(
       isNotifying: isNotifying,
@@ -728,12 +729,20 @@ extension OwnedCoreBluetoothProtocolRadio {
     }
     guard let subscriptionIdentifier = subscriptions[address] ?? pendingSubscriptionIdentifier,
           let value = callbackValue else { return }
-    notificationRoute(subscriptionIdentifier)?.protocolRadioDidReceiveNotification(subscriptionIdentifier, value: value as NSData)
+    func deliver(_ owner: String) {
+      guard let route = notificationRoute(owner) else { return }
+      if let receiver = route as? OwnedNotificationValueReceiver {
+        receiver.receiveNotification(owner, value: value, receipt: receipt)
+      } else {
+        route.protocolRadioDidReceiveNotification(owner, value: value as NSData)
+      }
+    }
+    deliver(subscriptionIdentifier)
     for owner in (sharedSubscriptions[address] ?? []).sorted() {
-      notificationRoute(owner)?.protocolRadioDidReceiveNotification(owner, value: value as NSData)
+      deliver(owner)
     }
     for owner in (pendingNotifyJoins[address]?.keys.map { $0 } ?? []).sorted() {
-      notificationRoute(owner)?.protocolRadioDidReceiveNotification(owner, value: value as NSData)
+      deliver(owner)
     }
   }
 

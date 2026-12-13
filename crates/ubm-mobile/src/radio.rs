@@ -577,6 +577,7 @@ pub enum OrderedEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrderedRecord {
     Value {
+        receipt: Option<ubm_core::central::NotificationReceipt>,
         member: OrderedRegistration,
         ordinal: u64,
         value: Vec<u8>,
@@ -2870,6 +2871,7 @@ pub enum RadioIngress {
     },
     /// A value for an enabled instance, stamped with the enable's epoch.
     Notification {
+        receipt: Option<ubm_core::central::NotificationReceipt>,
         instance: Instance,
         epoch: u64,
         value: Vec<u8>,

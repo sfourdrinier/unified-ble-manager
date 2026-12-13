@@ -5,6 +5,7 @@ package com.sfourdrinier.unifiedblemanager.rustcore
 import com.sfourdrinier.unifiedblemanager.radio.GattConnectAttempt
 import com.sfourdrinier.unifiedblemanager.radio.AndroidNativeGraphIdentity
 import com.sfourdrinier.unifiedblemanager.radio.AndroidOrderedAdmission
+import com.ubm.core.MobileCoreBridge
 
 internal data class ScopedGattGraph(val identity: AndroidNativeGraphIdentity, val services: List<GattServiceNode>)
 /** Assigns identity before native start, including synchronous callbacks. */
@@ -129,7 +130,7 @@ internal interface RadioPortEvents {
    */
   fun onConnection(peerId: String, connected: Boolean, gattStatus: Int, attempt: GattConnectAttempt?)
   fun onServicesChanged(peerId: String)
-  fun onNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray)
+  fun onNotification(instance: CharacteristicInstance, epoch: Long, value: ByteArray, receipt: MobileCoreBridge.NotificationReceipt)
   fun onNotificationSourceFailed(instance: CharacteristicInstance, epoch: Long, failure: RadioFailure)
   fun onAdapterState(state: AdapterFacts)
   fun onScanFailed(errorCode: Int)

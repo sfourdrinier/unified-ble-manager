@@ -2,7 +2,7 @@
 
 import { contractError, type CleanupRecord, type NormalizedBleError } from '../backend-contract/errors'
 import { byteLimit, ownBytes } from '../backend-contract/primitives'
-import { isNotificationReceipt } from '../backend-contract/gatt'
+import { notificationReceiptFields } from '../backend-contract/gatt'
 import { isCanonicalIngressOrdinal } from '../core/ordered-notification-contract'
 import type {
   OrderedNotificationCleanup,
@@ -374,7 +374,6 @@ export function decodeOrderedItem(value: unknown): OrderedNotificationItem {
     value.provenance !== 'unknown'
   )
     return malformed()
-  if (value.receipt !== undefined && !isNotificationReceipt(value.receipt)) return malformed()
   return {
     kind: 'value',
     collectionId: string(value.collectionId),
@@ -391,7 +390,7 @@ export function decodeOrderedItem(value: unknown): OrderedNotificationItem {
     value: ownBytes(new Uint8Array(value.value), byteLimit(value.value.length)),
     delivery: value.delivery,
     provenance: value.provenance,
-    ...(value.receipt === undefined ? {} : { receipt: value.receipt })
+    ...notificationReceiptFields(value.receipt, malformed)
   }
 }
 function cleanup(value: unknown): CleanupRecord {
