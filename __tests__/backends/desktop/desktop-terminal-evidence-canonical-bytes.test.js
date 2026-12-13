@@ -39,10 +39,10 @@ test('public desktop recovery retries a failed native terminal stage while the m
     terminalEvidence: { maximumCanonicalBytes: 1024, maximumDurableBytes: 4096 }
   })
   let locker
+  let lockerClosed
   let destroyed = false
   try {
     const scan = await manager.scan()
-    const next = nextItem(scan.observations[Symbol.asyncIterator](), 5000)
     locker = spawn(
       process.execPath,
       [
@@ -52,15 +52,20 @@ test('public desktop recovery retries a failed native terminal stage while the m
       ],
       { stdio: ['pipe', 'pipe', 'pipe'] }
     )
+    lockerClosed = new Promise(resolve => locker.once('close', resolve))
     await new Promise((resolve, reject) => {
       locker.stdout.once('data', resolve)
       locker.once('error', reject)
       locker.once('exit', code => reject(new Error(`SQLite locker exited early: ${code}`)))
     })
-    await harness.opened.at(-1).stageScanTerminated(true, 'original terminal after busy storage')
-    expect(await next).toMatchObject({ kind: 'terminal', reason: 'source-failed' })
+    // Time delivery under contention, excluding child startup and SQLite lock acquisition.
+    const [terminal] = await Promise.all([
+      nextItem(scan.observations[Symbol.asyncIterator](), 5000),
+      harness.opened.at(-1).stageScanTerminated(true, 'original terminal after busy storage')
+    ])
+    expect(terminal).toMatchObject({ kind: 'terminal', reason: 'source-failed' })
     locker.stdin.end('release')
-    await new Promise(resolve => locker.once('exit', resolve))
+    expect(await lockerClosed).toBe(0)
     let page
     for (let attempt = 0; attempt < 100; attempt += 1) {
       page = await manager.terminalEvidenceRecovery.listWithStatus()
@@ -83,6 +88,8 @@ test('public desktop recovery retries a failed native terminal stage while the m
     destroyed = true
   } finally {
     if (locker?.exitCode === null) locker.kill()
+    // Manager cleanup can retry the failed stage only once the child has released its lock.
+    if (lockerClosed) await lockerClosed
     if (!destroyed) await manager.destroy()
     fs.rmSync(directory, { recursive: true, force: true })
   }
