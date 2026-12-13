@@ -116,6 +116,11 @@ an additive, non-blocking refresh use `listWithStatus()`. It returns the cold
 records it could acquire and `busyProducers` (`scan` and/or `subscription`) for
 lanes currently held elsewhere; retry that lane after its controller closes.
 
+Each scan consumer retains its own record through terminal delivery. An
+owner and a joined consumer can finish independently while a recovery
+reader opens another record. A live source reuses its existing file lock
+during handoff. Recovery still requires exclusive ownership of that record.
+
 ### Load and identity failures
 
 The addon is found only from the installed package's own location: never through the process cwd, never from another platform's or architecture's binary, and never through a TypeScript fallback. Before any radio call, the host checks the binary's `nativeBuildIdentity()` against the identity the package was sealed with: contract revision, source digest, binding schema, target, and release profile.

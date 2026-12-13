@@ -1,3 +1,4 @@
+// native/tauri/src/lib.rs
 mod btleplug_dispatcher;
 mod capabilities;
 mod commands;
@@ -15,7 +16,7 @@ use tauri::{
 };
 
 pub use btleplug_dispatcher::{
-    BtleplugDispatcher, BtleplugDispatcherOptions, FailureEvidenceStoreOptions,
+    native_consumer, BtleplugDispatcher, BtleplugDispatcherOptions, FailureEvidenceStoreOptions,
 };
 pub use ubm_desktop::boundary::BluezConnectionPolicy;
 /// Canonical result encoding for trusted application-scoped continuation bridges.

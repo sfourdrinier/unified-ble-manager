@@ -265,6 +265,7 @@ RCT_EXPORT_MODULE(UnifiedBleRustCore)
        resolve:(RCTPromiseResolveBlock)resolve
         reject:(RCTPromiseRejectBlock)reject {
   [[UnifiedBleRustCoreSessions shared] invokeWithSessionId:sessionId
+                                                ownerToken:self
                                                         op:op
                                                   argsJson:argsJson
                                                 completion:^(NSString *envelope, NSString *failure) {
@@ -282,6 +283,7 @@ RCT_EXPORT_MODULE(UnifiedBleRustCore)
       resolve:(RCTPromiseResolveBlock)resolve
        reject:(RCTPromiseRejectBlock)reject {
   [[UnifiedBleRustCoreSessions shared] drainWithSessionId:sessionId
+                                               ownerToken:self
                                                  maxItems:maxItems
                                                  maxBytes:maxBytes
                                                completion:^(NSString *records, NSString *failure) {
@@ -297,6 +299,7 @@ RCT_EXPORT_MODULE(UnifiedBleRustCore)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject {
   [[UnifiedBleRustCoreSessions shared] closeSession:sessionId
+                                         ownerToken:self
                                          completion:^(NSString *failure) {
                                            if (failure != nil) {
                                              rejectWithFailure(reject, failure);

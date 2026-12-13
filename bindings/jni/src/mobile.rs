@@ -2989,6 +2989,53 @@ pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeOpenSessionForBi
         .resolve_with::<ThrowMobile, _>(|| "mobile.session.open")
 }
 
+/// Application-owned sessions release their own background leases in dispose.
+/// Never borrow a React context scope, even when one is connected to this host.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeOpenConsumerSessionForBinding<
+    'caller,
+>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    binding: jlong,
+    owner: JString<'caller>,
+    expected_wire_revision: JString<'caller>,
+) -> jstring {
+    const OP: &str = "mobile.session.open-native";
+    unowned_env
+        .with_env(|env| -> MobileResult<jstring> {
+            let host = binding_host(binding).ok_or_else(|| invalid(OP, "unknown binding"))?;
+            let (_, record) = host.admit_session(
+                &read_text(env, &owner, OP)?,
+                &read_text(env, &expected_wire_revision, OP)?,
+                &ubm_build_identity_json(contract_revision()),
+            )?;
+            Ok(env.new_string(record)?.into_raw())
+        })
+        .resolve_with::<ThrowMobile, _>(|| OP)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeConsumerForBinding<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    binding: jlong,
+    session_id: jlong,
+    request_json: JString<'caller>,
+    callback: JObject<'caller>,
+) {
+    const OP: &str = "mobile.session.native-consumer";
+    unowned_env
+        .with_env(|env| -> MobileResult<()> {
+            let host = binding_host(binding).ok_or_else(|| invalid(OP, "unknown binding"))?;
+            let session = session_from_host(&host, session_id, OP)?;
+            let request = read_text(env, &request_json, OP)?;
+            session.native_consumer(&request, continuation_callback(env, &callback, OP)?);
+            Ok(())
+        })
+        .resolve_with::<ThrowMobile, _>(|| OP)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_ubm_core_MobileCoreBridge_nativeReleaseBackgroundScopeForBinding<
     'caller,

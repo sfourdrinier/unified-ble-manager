@@ -1338,6 +1338,11 @@ pub enum ConnectionPriority {
 /// answer `capability.unsupported`, so existing implementations keep
 /// compiling and never claim a capability they do not have.
 pub trait RadioBoundary: Send + Sync + 'static {
+    /// A native receiver requires an ordered source on this actual adapter.
+    fn native_consumer_supported(&self) -> bool {
+        false
+    }
+
     /// Register distinct logical memberships and install the collection atomically.
     /// Whether ordered Open requires a native graph identity committed at discovery.
     fn ordered_source_requires_snapshot_identity(&self) -> bool {
@@ -4451,6 +4456,10 @@ impl RadioBoundary for FakeRadio {
         );
         Ok(())
     }
+    fn native_consumer_supported(&self) -> bool {
+        true
+    }
+
     async fn prepare_ordered_source(
         &self,
         request: OrderedSourceRequest,

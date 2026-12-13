@@ -8132,9 +8132,14 @@ impl MobileHost {
             values: Vec::new(),
             observed: &inner.shutdown_observed_failures,
         };
+        let mut native_pending = false;
         for state in sessions {
             let session = MobileSession::new(Arc::clone(&self.inner), state);
             failures.extend(session.dispose_failures().await);
+            native_pending |= session.has_native_consumers();
+        }
+        if native_pending {
+            return crate::session::cleanup_record(failures.values.clone()).to_string();
         }
         // Detached recorders are process-owned; final host shutdown drives
         // them through the same supervised fence, drain, and cleanup.

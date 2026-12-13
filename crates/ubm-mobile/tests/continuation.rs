@@ -245,6 +245,24 @@ async fn cross_claim_late_stop_cannot_advance_setup_on_an_independently_held_gen
     }
 }
 
+// A borrowed lease has no radio callback. Wait for actual ownership before
+// advancing a held operation or disposing either caller.
+async fn wait_for_shared_link(session: &ubm_mobile::MobileSession) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let snapshot = ok(&call(session, "counters.describe", "{}").await);
+            let process = &snapshot["process"]["counters"];
+            if process["connectionLeases"] == 2 {
+                assert_eq!(process["physicalLinks"], 1);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("foreground and native sessions must both own the one physical link");
+}
+
 #[tokio::test]
 async fn authoritative_generation_change_allows_fresh_setup_after_claimed_timeout() {
     for platform in [MobilePlatform::Android, MobilePlatform::Apple] {
@@ -273,6 +291,7 @@ async fn authoritative_generation_change_allows_fresh_setup_after_claimed_timeou
             "operation.timed-out"
         );
         assert_eq!(writes.recv().await.unwrap(), vec![3, 0]);
+        wait_for_shared_link(&independent).await;
         dispose_native(&engine).await;
         assert_eq!(radio.count(RequestKind::Disconnect), 0);
         ok(&call(&independent, "session.dispose", "{}").await);
@@ -321,13 +340,16 @@ async fn authoritative_generation_change_allows_fresh_setup_after_claimed_timeou
             running.await.unwrap().unwrap()["event"],
             "continuation.completed"
         );
+        wait_for_shared_link(&replacement).await;
         assert_eq!(
             radio.count(RequestKind::Connect),
-            4,
-            "both generations admit an independent and a native lease"
+            2,
+            "one dial per generation"
         );
         dispose_native(&engine).await;
+        assert_eq!(radio.count(RequestKind::Disconnect), 1);
         ok(&call(&replacement, "session.dispose", "{}").await);
+        assert_eq!(radio.count(RequestKind::Disconnect), 2);
         host.shutdown().await;
     }
 }
@@ -451,15 +473,8 @@ async fn public_discovery_and_native_wake_share_the_same_physical_snapshot() {
         let engine = host.continuation();
         let native = engine.clone();
         let continuation = tokio::spawn(async move { native.execute(POLAR, &declaration()).await });
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if received.recv().await.unwrap().0 == RequestKind::Connect {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_shared_link(&foreground).await;
+        assert_eq!(radio.count(RequestKind::Connect), 1);
         radio.answer(held, RadioCompletion::Discovered(polar_services()));
         ok(&discovery.await.unwrap());
         tokio::time::timeout(std::time::Duration::from_secs(2), continuation)

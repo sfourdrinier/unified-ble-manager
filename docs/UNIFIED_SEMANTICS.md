@@ -1683,3 +1683,39 @@ evidence in its cleanup receipt. Returning an iterator uses the same discard
 path. A pending cleanup retains ownership for retry and reports an uncertain
 tail rather than claiming that unread data was discarded. Discard counts are
 cumulative receipts across retries and must not be added together.
+
+## Trusted native notification consumers
+
+Native hosts can opt into the ordered source directly, with one retained
+subscriber per handle. This path requires an explicitly supported adapter
+and a live caller lease. Reserve against the discovered connection and
+database generations before enabling notifications. A compatible second
+lease on a settled link shares the physical connection. A second dial
+cannot replace the first lease's discovery snapshot. A link loss or
+service change requires fresh discovery and a fresh subscription.
+
+Each subscriber owns a bounded queue, a separately retained prepared batch
+and a terminal slot. The radio callback never waits for application storage.
+Count, raw byte and age limits end a batch. A record is indivisible. A gap
+ends the preceding batch, so loss cannot move past an accepted delivery.
+A value larger than the subscriber byte limit or refused by a full transfer
+queue counts as a dropped value and contributes its exact payload length.
+Dropped controls increase a separate count and mark the tail uncertain.
+Never infer a number of missing measurements from a control count. Preserve
+source loss records separately from subscriber overflow.
+
+Prepare returns the same immutable prefix until acknowledgement. Cancellation
+of a wait does not consume it. Accepted counts admissions, including controls
+and the terminal. Delivered counts acknowledged records. Durable advances
+only when the host explicitly confirms its storage barrier through that
+batch. An in-memory queue alone offers no crash durability. Retain the
+existing journal when durable intake before application processing is needed.
+
+Stop fences new work. Keep draining and acknowledging retained evidence
+until cleanup confirms release. A lost reply, an open error or a pending
+physical cleanup leaves the caller responsible for the same handle. Releasing
+one handle MUST NOT revoke another subscriber's lease. A terminal ends the
+source but does not release the host's resources.
+
+See [mobile ownership](BACKGROUND.md#application-owned-native-sessions)
+and [desktop ownership](TAURI.md#native-notification-consumers).

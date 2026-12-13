@@ -1,3 +1,4 @@
+// crates/ubm-desktop/src/terminal_evidence_ledger.rs
 //! Host-private, crash-safe terminal-evidence ledger.
 //!
 //! This deliberately stores no BLE policy. A host reserves bounded capacity
@@ -360,19 +361,29 @@ impl TerminalEvidenceLedger {
     /// Returns whether this call acquired a new authority rather than reusing
     /// the current ledger's existing ownership.
     fn acquire_source_authority(&self, reservation_id: &str) -> Result<bool> {
-        // The gate stays held only while opening or removing the record lock.
-        // It prevents unlink/recreate from making two lock domains for one
-        // reservation while leaving different reservations independent.
-        let _gate = self.acquire_authority_gate()?;
-        let mut authorities = self
-            .reservation_authorities
-            .lock()
-            .map_err(|_| TerminalEvidenceError::Unresolved)?;
-        if let Some(authority) = authorities.get(reservation_id) {
-            return match authority {
+        // The OS lock of an existing source is already held. In particular,
+        // handing a staged record to recovery must not fail Busy because a
+        // reader is opening a different sidecar under the metadata gate.
+        let existing = |owners: &HashMap<String, ReservationAuthority>| {
+            owners.get(reservation_id).map(|owner| match owner {
                 ReservationAuthority::Source(_) => Ok(false),
                 ReservationAuthority::Recovery { .. } => Err(TerminalEvidenceError::Busy),
-            };
+            })
+        };
+        let lock_owners = || {
+            self.reservation_authorities
+                .lock()
+                .map_err(|_| TerminalEvidenceError::Unresolved)
+        };
+        if let Some(result) = existing(&*lock_owners()?) {
+            return result;
+        }
+        // Keep gate-before-map ordering on creation. Another thread may have
+        // admitted a writer or recovery lease since the first lookup.
+        let _gate = self.acquire_authority_gate()?;
+        let mut authorities = lock_owners()?;
+        if let Some(result) = existing(&authorities) {
+            return result;
         }
         let file = self.open_authority_file(&self.authority_path(reservation_id))?;
         file.try_lock().map_err(|error| match error {
@@ -1914,6 +1925,46 @@ mod tests {
         ledger.release_recovery_lease("recovery-a").unwrap();
         assert!(matches!(
             ledger.recoverable_page_for_lease("scan", "native-owner", "recovery-c", 1, 32),
+            Err(TerminalEvidenceError::Busy)
+        ));
+    }
+
+    #[test]
+    fn joined_scan_handoff_does_not_contend_with_recovery_opening_a_sidecar() {
+        let path = path();
+        let ledger = TerminalEvidenceLedger::open(&path, 64).unwrap();
+        let first = ledger.reserve(&scope(), 32).unwrap();
+        let mut other = scope();
+        other.operation_id = "joined".into();
+        let joined = ledger.reserve(&other, 32).unwrap();
+        for (row, bytes) in [
+            (&first, b"owner".as_slice()),
+            (&joined, b"joined".as_slice()),
+        ] {
+            ledger
+                .stage(&row.reservation_id, "recipient", bytes)
+                .unwrap();
+            ledger
+                .commit(&row.reservation_id, bytes, Sha256::digest(bytes).into())
+                .unwrap();
+        }
+
+        // A recovery reader opening the first scan's sidecar briefly owns
+        // the metadata gate while the joined iterator finishes delivery.
+        ledger.abandon(&first.reservation_id).unwrap();
+        let gate = ledger.acquire_authority_gate().unwrap();
+        assert_eq!(
+            ledger.abandon(&joined.reservation_id).unwrap(),
+            TerminalEvidenceAbandonment::RetainedForRecovery
+        );
+        drop(gate);
+        let page = ledger
+            .recoverable_page_for_lease_with_contention("scan", "recipient", "restart", 2, 64)
+            .unwrap();
+        assert!(!page.busy);
+        assert_eq!(page.entries.len(), 2);
+        assert!(matches!(
+            ledger.abandon(&joined.reservation_id),
             Err(TerminalEvidenceError::Busy)
         ));
     }

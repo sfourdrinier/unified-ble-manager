@@ -5472,7 +5472,30 @@ test.each(['manufacturer', 'name'])(
   }
 )
 
-test('real Electron process host recovers recording after router and manager destruction', async () => {
+describe('real Electron process host', () => {
+  // Jest reports only the test declaration when a native promise never
+  // settles. Its teardown still runs, so no extra timer or retry is needed.
+  let pending
+  afterEach(() => {
+    if (pending) {
+      const elapsed = Math.round(performance.now() - pending.since)
+      throw new Error(`Electron recording recovery stalled at ${pending.step} for ${elapsed} ms`)
+    }
+  })
+
+  test('recovers recording after router and manager destruction', async () => {
+    try {
+      await recoverElectronRecording(step => {
+        pending = { step, since: performance.now() }
+      })
+    } finally {
+      pending = null
+    }
+  }, 30000)
+})
+
+async function recoverElectronRecording(mark) {
+  mark('open desktop backend')
   const fs = require('node:fs')
   const os = require('node:os')
   const path = require('node:path')
@@ -5488,17 +5511,20 @@ test('real Electron process host recovers recording after router and manager des
   const { backend, stage } = await openBackend('corebluetooth', {
     terminalEvidenceStore: { directory: terminalEvidenceDirectory, maxBytes: '1048576' }
   })
+  mark('initialize process host and recording directory')
   const host = await require('../src/desktop-process-host').createDesktopProcessHostFromBackend(backend, {
     now: () => performance.now()
   })
   let replacement
   try {
     expect(JSON.parse(await stage.continuationConfigureRecordingDirectory(directory)).ok).toBe(true)
+    mark('observe peer and stage services')
     const peer = await observePeer(backend, stage)
     const services = hrmServices()
     services[0].characteristics[0].properties.write = true
     await stage.stageServices('peer-1', services)
     stage.stageGattSnapshotIdentity('peer-1', 'electron-process', '1', '1')
+    mark('create original manager and renderer')
     const main = await host.createInternalManager()
     const current = createMainFixture({}, undefined, main)
     const sender = createSender('process-client', 'process-window', 'first')
@@ -5506,6 +5532,7 @@ test('real Electron process host recovers recording after router and manager des
     let recoveryToken
     const transport = {
       invoke: async request => {
+        if (request.kind === 'route') mark(request.envelope.command)
         const response = await current.port.handler({ sender }, request)
         if (request.kind === 'route' && request.envelope.command === 'gatt.ordered-recording.reserve')
           startHandle = response.payload.startHandle
@@ -5531,14 +5558,20 @@ test('real Electron process host recovers recording after router and manager des
     })
     const recovery = stage.orderedRecordingReclaimSupported() ? recordingStart.recoveryHandle() : null
     expect(started).toMatchObject({ kind: 'started', receipt: { state: 'active' } })
+    mark('destroy original renderer')
     expect(await renderer.destroy()).toMatchObject({ state: 'released' })
+    mark('release original binding and manager')
     expect(await current.binding.destroy()).toMatchObject({ state: 'released' })
     expect(await main.destroy()).toMatchObject({ state: 'released' })
 
+    expect(await stage.resourceCounters()).toMatchObject({ liveConnections: 1, liveConsumers: 1 })
+
+    mark('create replacement manager and binding')
     replacement = await host.createInternalManager()
     const next = createMainFixture({}, undefined, replacement)
     const nextSender = createSender('process-client', 'process-window', 'first')
     const boot = await bootstrap(next, nextSender)
+    mark('list retained starts and check recovery ownership')
     const listed = await next.port.handler(
       { sender: nextSender },
       commandRequest(next, boot, 1, 'gatt.ordered-recording.starts', {})
@@ -5584,6 +5617,7 @@ test('real Electron process host recovers recording after router and manager des
     ])
     const nextTransport = {
       invoke: async request => {
+        if (request.kind === 'route') mark(request.envelope.command)
         const response = await next.port.handler({ sender: nextSender }, request)
         if (
           request.kind === 'route' &&
@@ -5597,29 +5631,49 @@ test('real Electron process host recovers recording after router and manager des
       acknowledge: (rendererLease, eventId) =>
         next.port.handler({ sender: nextSender }, { kind: 'event.ack', rendererLease, eventId })
     }
+    mark('bootstrap replacement renderer')
     const replacementRenderer = await createElectronRendererBleManager({ transport: nextTransport })
     const nextConnection = await replacementRenderer.connect(String(peer))
     const nextDatabase = await nextConnection.discover()
     const target = nextDatabase.characteristic(HRM_SERVICE, HRM_MEASUREMENT)
-    if (recovery === null) {
-      expect(() => recordingStart.recoveryHandle()).toThrow('capability.unsupported')
-      const control = await host.continuation.recordings(directory)
+    const stopAndRelease = async control => {
       let stopped
       for (let i = 0; i < 200; i++) {
+        mark(`stop ordered recording (pass ${i + 1})`)
         stopped = await control.stopOrdered('electron-process')
         if (stopped.recording.state === 'finished' && stopped.hostCleanup.state === 'released') break
+        mark('drain recording tail')
         const tail = await control.prepareOrdered('electron-process', { maxItems: 16, maxBytes: 4096 })
         if (tail.token) await control.acknowledge('electron-process', tail.token)
         await new Promise(resolve => setTimeout(resolve, 5))
       }
       expect(stopped).toMatchObject({ recording: { state: 'finished' }, hostCleanup: { state: 'released' } })
+      mark('retire and verify recording start')
       await next.port.handler(
         { sender: nextSender },
         commandRequest(next, boot, 301, 'gatt.ordered-recording.retire', { startHandle })
       )
+      expect(
+        (
+          await next.port.handler(
+            { sender: nextSender },
+            commandRequest(next, boot, 302, 'gatt.ordered-recording.starts', {})
+          )
+        ).payload.starts
+      ).toEqual([])
+      mark('release replacement renderer, binding and manager')
       await replacementRenderer.destroy()
       await next.binding.destroy()
       await replacement.destroy()
+      expect((await stage.stagedRadioCalls()).filter(call => call === 'connect' || call === 'disconnect')).toEqual([
+        'connect',
+        'disconnect'
+      ])
+    }
+    if (recovery === null) {
+      expect(() => recordingStart.recoveryHandle()).toThrow('capability.unsupported')
+      mark('open recording controls')
+      await stopAndRelease(await host.continuation.recordings(directory))
       return
     }
     const reclaim = nextDatabase.reserveOrderedRecordingReclaim(recovery)
@@ -5647,16 +5701,16 @@ test('real Electron process host recovers recording after router and manager des
       marked = await marker.status()
     }
     expect(marked.state).toBe('admitted')
+    mark('open recording controls')
     const control = await host.continuation.recordings(directory)
-    const access = control
     let page
     for (let i = 0; i < 200; i++) {
-      page = await access.prepareOrdered('electron-process', { maxItems: 16, maxBytes: 4096 })
+      page = await control.prepareOrdered('electron-process', { maxItems: 16, maxBytes: 4096 })
       if (page.records.length) break
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     expect(page.records[0].record.kind).toBe('marker')
-    await access.acknowledge('electron-process', page.token)
+    await control.acknowledge('electron-process', page.token)
     stage.stageSettleMarkerWrite(started.receipt.collectionId, '0')
     await marker.forget()
     const canceled = nextDatabase.reserveOrderedRecordingMarker('electron-process')
@@ -5672,43 +5726,21 @@ test('real Electron process host recovers recording after router and manager des
     })
     let foundValue = false
     for (let i = 0; i < 200 && !foundValue; i++) {
-      page = await access.prepareOrdered('electron-process', { maxItems: 16, maxBytes: 4096 })
+      page = await control.prepareOrdered('electron-process', { maxItems: 16, maxBytes: 4096 })
       foundValue = page.records.some(item => item.record.kind === 'value')
-      if (page.token) await access.acknowledge('electron-process', page.token)
+      if (page.token) await control.acknowledge('electron-process', page.token)
       if (!foundValue) await new Promise(resolve => setTimeout(resolve, 5))
     }
     expect(foundValue).toBe(true)
     expect((await control.contextOrdered('electron-process')).members[0].publicMemberId).toBe('heart')
-    let stopped
-    for (let i = 0; i < 200; i++) {
-      stopped = await control.stopOrdered('electron-process')
-      if (stopped.recording.state === 'finished' && stopped.hostCleanup.state === 'released') break
-      page = await access.prepareOrdered('electron-process', { maxItems: 16, maxBytes: 4096 })
-      if (page.token) await access.acknowledge('electron-process', page.token)
-      await new Promise(resolve => setTimeout(resolve, 5))
-    }
-    expect(stopped).toMatchObject({ recording: { state: 'finished' }, hostCleanup: { state: 'released' } })
-    await next.port.handler(
-      { sender: nextSender },
-      commandRequest(next, boot, 301, 'gatt.ordered-recording.retire', { startHandle })
-    )
-    expect(
-      (
-        await next.port.handler(
-          { sender: nextSender },
-          commandRequest(next, boot, 302, 'gatt.ordered-recording.starts', {})
-        )
-      ).payload.starts
-    ).toEqual([])
-    await replacementRenderer.destroy()
-    await next.binding.destroy()
-    await replacement.destroy()
+    await stopAndRelease(control)
   } finally {
+    mark('destroy process host')
     await host.destroy()
     fs.rmSync(directory, { recursive: true, force: true })
     fs.rmSync(terminalEvidenceDirectory, { recursive: true, force: true })
   }
-}, 30000)
+}
 
 test('replacement reconciles an uncertain recording start before accessing its marker owner', async () => {
   const current = createMainFixture()

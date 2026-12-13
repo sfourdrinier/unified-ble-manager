@@ -1,3 +1,4 @@
+// crates/ubm-core/src/central.rs
 //! Central/GATT primitives over the ownership kernel (CORE-CENTRAL, UBM 5.0).
 //!
 //! Derived from C-UBM.0.1.2-DRAFT `central.ts` (scan/write/long-write/controls
@@ -3459,12 +3460,34 @@ impl Central {
             .map(|index| self.connections[index].state)
     }
 
+    /// A connected callback can precede settlement of the physical connect.
+    /// Until the host releases that operation its failure may still retire
+    /// the link, so a host must not publish a borrowed handle yet.
+    #[must_use]
+    pub fn connection_establishment_pending(&self, peer_key: &str) -> bool {
+        self.connection_position(peer_key).is_some_and(|index| {
+            let link = &self.connections[index];
+            link.state == ConnectionState::Connecting
+                || (link.state == ConnectionState::Connected
+                    && link
+                        .connect_op
+                        .as_ref()
+                        .is_some_and(|id| self.operation_state(id).is_some()))
+        })
+    }
+
+    /// Names holding this link, including outstanding release claims.
+    #[must_use]
+    pub fn connection_leases(&self, peer_key: &str) -> &[String] {
+        self.connection_position(peer_key)
+            .map(|index| self.connections[index].leases.as_slice())
+            .unwrap_or_default()
+    }
+
     /// Leases currently holding one link.
     #[must_use]
     pub fn connection_lease_count(&self, peer_key: &str) -> usize {
-        self.connection_position(peer_key)
-            .map(|index| self.connections[index].leases.len())
-            .unwrap_or(0)
+        self.connection_leases(peer_key).len()
     }
 
     /// Every `(peer key, lease)` holding a link, as an adapter reset is

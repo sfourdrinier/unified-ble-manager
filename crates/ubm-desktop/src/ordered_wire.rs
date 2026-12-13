@@ -159,29 +159,41 @@ pub fn notification_receipt(receipt: &ubm_core::central::NotificationReceipt) ->
         "clockId":receipt.clock_id, "origin":"native"})
 }
 
+/// Split the value metadata from its borrowed payload so mobile can use
+/// its private B64 wire without building a JSON number for every byte.
+pub fn value_parts(record: &Record) -> Option<(Value, &[u8])> {
+    let Record::Value {
+        ordinal,
+        member,
+        membership: source_membership,
+        receipt,
+        value,
+        delivery,
+        provenance,
+    } = record
+    else {
+        return None;
+    };
+    let delivery = match delivery {
+        ubm_core::ordered_notifications::ObservedDelivery::Notification => "notification",
+        ubm_core::ordered_notifications::ObservedDelivery::Indication => "indication",
+        ubm_core::ordered_notifications::ObservedDelivery::Unknown => "unknown",
+    };
+    let mut record = json!({"kind":"value", "ordinal":ordinal.to_string(), "memberId":member.to_string(), "sourceMembership":membership(*source_membership), "delivery":delivery, "provenance":provenance.as_str()});
+    if let Some(receipt) = receipt {
+        record["receipt"] = notification_receipt(receipt);
+    }
+    Some((record, value))
+}
+
 pub fn encode(poll: Poll) -> Value {
     match poll {
         Poll::Empty => json!({"kind":"empty"}),
         Poll::Closed => json!({"kind":"closed"}),
-        Poll::Record(Record::Value {
-            ordinal,
-            member,
-            membership: source_membership,
-            receipt,
-            value,
-            delivery,
-            provenance,
-        }) => {
-            let delivery = match delivery {
-                ubm_core::ordered_notifications::ObservedDelivery::Notification => "notification",
-                ubm_core::ordered_notifications::ObservedDelivery::Indication => "indication",
-                ubm_core::ordered_notifications::ObservedDelivery::Unknown => "unknown",
-            };
-            let mut record = json!({"kind":"value", "ordinal":ordinal.to_string(), "memberId":member.to_string(), "sourceMembership":membership(source_membership), "bytes":value, "delivery":delivery, "provenance":provenance.as_str()});
-            if let Some(receipt) = receipt {
-                record["receipt"] = notification_receipt(&receipt);
-            }
-            record
+        Poll::Record(record @ Record::Value { .. }) => {
+            let (mut fields, bytes) = value_parts(&record).expect("matched value");
+            fields["bytes"] = json!(bytes);
+            fields
         }
         Poll::Record(Record::Loss {
             scope: s,

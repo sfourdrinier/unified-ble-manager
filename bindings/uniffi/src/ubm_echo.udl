@@ -564,6 +564,7 @@ interface MobileCoreSession {
     void stop_ordered_recording(string id, MobileInvokeCompletion completion);
     void ordered_recording_context(string id, MobileInvokeCompletion completion);
     void start_ordered_recording(string handle, string recording_id, string max_bytes, string max_records, string declaration_json, u64 budget_ms, MobileInvokeCompletion completion);
+    void native_consumer(string request_json, MobileInvokeCompletion completion);
     void invoke(string op, string args_json, MobileInvokeCompletion completion);
     string drain(u32 max_items, u32 max_bytes);
 };
