@@ -2,8 +2,8 @@
   "schema": "ubm-android-jnilibs-identity/1",
   "binding": "jni",
   "contractRevision": "C-UBM.0.1.2-DRAFT",
-  "sourceDigest": "1f68a9ad3d916dccc240e32c9f41e7f6c3e7a9fb52817e4b067dbb1b1cae561c",
-  "bindingSchema": "fd907eb58f4ab4aafb5ca87e8dd11c59850b03a631581cf954bc620869ca445a",
+  "sourceDigest": "3ff371b707f52157de36594703482da88cec17f19c31dda3d9252f970050e503",
+  "bindingSchema": "efe0c8f80d622c1b797d39121687b1d79002b0335641505a381f5b85f2ebd75e",
   "profile": "release",
   "toolchain": "1.98.1 (rustc 1.98.1 (48a229cea 2026-09-01))",
   "ndk": "27.1.12297006 (ANDROID_NDK_HOME)",
@@ -12,22 +12,22 @@
       "abi": "armeabi-v7a",
       "target": "armv7-linux-androideabi",
       "file": "libubm5_jni_echo.so",
-      "sha256": "4bb81c5944e587f7cc915cf7cd315e8f23e3ba9d009bdae921698f157fff098c",
-      "bytes": 17233112
+      "sha256": "c28a3c77262bb028d94836e581c771fc1cda3afc0360f542d37e81dce03a188a",
+      "bytes": 17486320
     },
     {
       "abi": "arm64-v8a",
       "target": "aarch64-linux-android",
       "file": "libubm5_jni_echo.so",
-      "sha256": "585e6b5300dcf966044c426e0a1b775b9150f014d2995f43117e4b6707b0d5ca",
-      "bytes": 22903656
+      "sha256": "feafbc9820b233097ccfcd02c8820a92b176381c592a69953f00c59c623f4992",
+      "bytes": 23200208
     },
     {
       "abi": "x86_64",
       "target": "x86_64-linux-android",
       "file": "libubm5_jni_echo.so",
-      "sha256": "cbe8318c1093ebb81e645719ad52d7225b59926e841b95c6ab5d4030b973d7d6",
-      "bytes": 23526912
+      "sha256": "ddb8170a23b5b8299fc695728cfeb69f92822cfed1512edd6179f7d280502615",
+      "bytes": 23878240
     }
   ]
 }

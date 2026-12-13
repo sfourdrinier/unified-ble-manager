@@ -929,6 +929,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke(
     ): Int
+    external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer(
+    ): Int
     external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version(
     ): Int
     external fun uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version_qualified(
@@ -1166,6 +1168,8 @@ internal object UniffiLib {
     external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_drain(`ptr`: Long,`maxItems`: Int,`maxBytes`: Int,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
     external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke(`ptr`: Long,`op`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`completion`: Long,uniffi_out_err: UniffiRustCallStatus,
+    ): Unit
+    external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer(`ptr`: Long,`requestJson`: RustBuffer.ByValue,`completion`: Long,uniffi_out_err: UniffiRustCallStatus,
     ): Unit
     external fun uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_negotiate_scan_end_version(`ptr`: Long,`offeredJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
@@ -1634,6 +1638,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke() and 0xFFFF) != 36422) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer() and 0xFFFF) != 44471) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version() and 0xFFFF) != 27757) {
@@ -3828,6 +3835,8 @@ public interface MobileCoreSessionInterface {
 
     fun `invoke`(`op`: kotlin.String, `argsJson`: kotlin.String, `completion`: MobileInvokeCompletion)
 
+    fun `nativeConsumer`(`requestJson`: kotlin.String, `completion`: MobileInvokeCompletion)
+
     fun `negotiateScanEndVersion`(`offeredJson`: kotlin.String): kotlin.String
 
     fun `negotiateScanEndVersionQualified`(`offeredJson`: kotlin.String): kotlin.String
@@ -3983,6 +3992,20 @@ open class MobileCoreSession: Disposable, AutoCloseable, MobileCoreSessionInterf
 
         FfiConverterString.lower(`op`),
         FfiConverterString.lower(`argsJson`),
+        FfiConverterTypeMobileInvokeCompletion.lower(`completion`),_status)
+}
+    }
+
+
+
+    override fun `nativeConsumer`(`requestJson`: kotlin.String, `completion`: MobileInvokeCompletion)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer(
+        it,
+
+        FfiConverterString.lower(`requestJson`),
         FfiConverterTypeMobileInvokeCompletion.lower(`completion`),_status)
 }
     }

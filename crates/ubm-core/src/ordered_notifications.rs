@@ -1420,7 +1420,7 @@ impl OrderedCollection {
 
 // Fixed record storage is bounded by the item/control count. The byte budget
 // covers value bytes and the variable allocations owned by failure evidence.
-fn observation_size(record: &Record) -> usize {
+pub fn observation_size(record: &Record) -> usize {
     let Record::FailureObservation {
         failure: Some(failure),
         ..

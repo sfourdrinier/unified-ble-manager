@@ -5038,6 +5038,18 @@ impl MobileCoreSession {
         );
     }
 
+    /// Native session only. This is deliberately outside the bridge op table.
+    pub fn native_consumer(
+        &self,
+        request_json: String,
+        completion: Box<dyn MobileInvokeCompletion>,
+    ) {
+        self.session.native_consumer(
+            &request_json,
+            Box::new(move |envelope| completion.complete(envelope)),
+        );
+    }
+
     pub fn invoke(
         &self,
         op: String,

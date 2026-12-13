@@ -713,6 +713,8 @@ def _uniffi_check_api_checksums(lib):
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke() != 36422:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer() != 44471:
+        raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version() != 27757:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version_qualified() != 5818:
@@ -1037,6 +1039,9 @@ _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_drain.resty
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke.argtypes = (
 )
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke.restype = ctypes.c_uint16
+_UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer.argtypes = (
+)
+_UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer.restype = ctypes.c_uint16
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version.argtypes = (
 )
 _UniffiLib.uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version.restype = ctypes.c_uint16
@@ -1653,6 +1658,13 @@ _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke.argtypes =
     ctypes.POINTER(_UniffiRustCallStatus),
 )
 _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke.restype = None
+_UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer.argtypes = (
+    ctypes.c_uint64,
+    _UniffiRustBuffer,
+    ctypes.c_uint64,
+    ctypes.POINTER(_UniffiRustCallStatus),
+)
+_UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer.restype = None
 _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_negotiate_scan_end_version.argtypes = (
     ctypes.c_uint64,
     _UniffiRustBuffer,
@@ -16746,6 +16758,8 @@ class MobileCoreSessionProtocol(typing.Protocol):
         raise NotImplementedError
     def invoke(self, op: str,args_json: str,completion: MobileInvokeCompletion) -> None:
         raise NotImplementedError
+    def native_consumer(self, request_json: str,completion: MobileInvokeCompletion) -> None:
+        raise NotImplementedError
     def negotiate_scan_end_version(self, offered_json: str) -> str:
         raise NotImplementedError
     def negotiate_scan_end_version_qualified(self, offered_json: str) -> str:
@@ -16833,6 +16847,24 @@ class MobileCoreSession(MobileCoreSessionProtocol):
         _uniffi_ffi_result = _uniffi_rust_call_with_error(
             _uniffi_error_converter,
             _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_invoke,
+            *_uniffi_lowered_args,
+        )
+        return _uniffi_lift_return(_uniffi_ffi_result)
+    def native_consumer(self, request_json: str,completion: MobileInvokeCompletion) -> None:
+
+        _UniffiFfiConverterString.check_lower(request_json)
+
+        _UniffiFfiConverterTypeMobileInvokeCompletion.check_lower(completion)
+        _uniffi_lowered_args = (
+            self._uniffi_clone_handle(),
+            _UniffiFfiConverterString.lower(request_json),
+            _UniffiFfiConverterTypeMobileInvokeCompletion.lower(completion),
+        )
+        _uniffi_lift_return = lambda val: None
+        _uniffi_error_converter = None
+        _uniffi_ffi_result = _uniffi_rust_call_with_error(
+            _uniffi_error_converter,
+            _UniffiLib.uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer,
             *_uniffi_lowered_args,
         )
         return _uniffi_lift_return(_uniffi_ffi_result)

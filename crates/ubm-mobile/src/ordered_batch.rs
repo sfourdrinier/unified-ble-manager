@@ -16,6 +16,11 @@ use ubm_desktop::central::{OrderedIngressReceipt, OrderedIngressRecord};
 use ubm_desktop::ordered_notification_groups::{SourceKey, failure_from_desktop};
 use ubm_desktop::{DesktopError, PlatformDetail};
 
+pub(crate) enum IngressOwner<'a> {
+    Session(u64),
+    Native(&'a ubm_desktop::native_consumer::NativeConsumer<crate::ForeignRadio>),
+}
+
 struct Pending {
     id: u64,
     records: Vec<OrderedRecord>,
@@ -30,6 +35,7 @@ pub struct OrderedBatchConsumer {
     collection_id: u64,
     empty_setup: bool,
     pending: Mutex<Option<Pending>>,
+    refusal: StdMutex<Option<DesktopError>>,
     consumed_fences: StdMutex<Vec<OrderedRegistration>>,
     consumed_barriers: StdMutex<Vec<(u64, bool)>>,
     fence_notify: tokio::sync::Notify,
@@ -252,11 +258,11 @@ fn convert(
                 OrderedEnd::Closed => close_intent.cloned().unwrap_or(EndReason::Closed),
                 OrderedEnd::Overflow => EndReason::SourceOverflow,
                 OrderedEnd::OrdinalExhausted => EndReason::SourceOrdinalExhausted,
-                OrderedEnd::ConnectionLost
-                | OrderedEnd::ServiceChanged
-                | OrderedEnd::SourceReplaced
-                | OrderedEnd::Shutdown
-                | OrderedEnd::AdapterLost => EndReason::Invalidated,
+                OrderedEnd::ConnectionLost => EndReason::ConnectionLost,
+                OrderedEnd::ServiceChanged => EndReason::ServiceChanged,
+                OrderedEnd::SourceReplaced | OrderedEnd::Shutdown | OrderedEnd::AdapterLost => {
+                    EndReason::Invalidated
+                }
                 OrderedEnd::SourceFailed | OrderedEnd::WakeFailed => {
                     let mut error = source_failure
                         .map(|failure| {
@@ -382,36 +388,64 @@ impl OrderedBatchConsumer {
         session: u64,
         max_bytes: usize,
     ) -> Result<usize, DesktopError> {
+        self.grow(IngressOwner::Session(session), max_bytes).await
+    }
+
+    pub(crate) fn refusal(&self) -> Option<DesktopError> {
+        crate::foreign::lock(&self.refusal).clone()
+    }
+
+    pub(crate) async fn grow(
+        &self,
+        owner: IngressOwner<'_>,
+        max_bytes: usize,
+    ) -> Result<usize, DesktopError> {
         let _pending = self.pending.lock().await;
         let host = self
             .host
             .upgrade()
             .ok_or_else(|| failure("ordered host is closed"))?;
-        host.ordered_owners
-            .with_current(self.collection_id, &self.source.peer_id, session, || {
-                // A worker woken here cannot consume until the pending lock is
-                // released, after the atomic central change. Failure to schedule
-                // therefore cannot leave an unreported capacity change behind.
-                host.ordered_wakes
-                    .wake(self.source.native_group, self.source.generation.clone())
-                    .map_err(|error| {
-                        failure(&format!("ordered recovery wake failed: {error:?}"))
-                    })?;
-                let previous = if self.empty_setup {
-                    host.central.increase_empty_ordered_byte_capacity(
-                        &self.source,
-                        self.collection_id,
-                        max_bytes,
-                    )?
-                } else {
-                    host.central.increase_mobile_ordered_byte_capacity(
-                        self.collection_id,
-                        &self.source,
-                        max_bytes,
-                    )?
-                };
-                Ok(previous)
-            })
+        let apply = || {
+            // A worker woken here cannot consume until the pending lock is
+            // released, after the atomic central change. Failure to schedule
+            // therefore cannot leave an unreported capacity change behind.
+            host.ordered_wakes
+                .wake(self.source.native_group, self.source.generation.clone())
+                .map_err(|error| failure(&format!("ordered recovery wake failed: {error:?}")))?;
+            let previous = if self.empty_setup {
+                host.central.increase_empty_ordered_byte_capacity(
+                    &self.source,
+                    self.collection_id,
+                    max_bytes,
+                )?
+            } else {
+                host.central.increase_mobile_ordered_byte_capacity(
+                    self.collection_id,
+                    &self.source,
+                    max_bytes,
+                )?
+            };
+            Ok(previous)
+        };
+        match owner {
+            IngressOwner::Session(session) => host.ordered_owners.with_current(
+                self.collection_id,
+                &self.source.peer_id,
+                session,
+                apply,
+            ),
+            IngressOwner::Native(handle)
+                if handle.collection_id() == self.collection_id
+                    && handle.peer_id() == self.source.peer_id =>
+            {
+                apply()
+            }
+            _ => Err(DesktopError::new(
+                BleErrorCode::OwnershipDenied,
+                BleErrorDomain::Gatt,
+                "gatt.ordered.increase-capacity",
+            )),
+        }
     }
 
     pub(crate) async fn install(
@@ -430,6 +464,7 @@ impl OrderedBatchConsumer {
             collection_id,
             empty_setup: false,
             pending: Mutex::new(None),
+            refusal: StdMutex::new(None),
             consumed_fences: StdMutex::new(Vec::new()),
             consumed_barriers: StdMutex::new(Vec::new()),
             fence_notify: tokio::sync::Notify::new(),
@@ -457,6 +492,7 @@ impl OrderedBatchConsumer {
             collection_id,
             empty_setup,
             pending: Mutex::new(None),
+            refusal: StdMutex::new(None),
             consumed_fences: StdMutex::new(Vec::new()),
             consumed_barriers: StdMutex::new(Vec::new()),
             fence_notify: tokio::sync::Notify::new(),
@@ -689,30 +725,35 @@ impl OrderedBatchConsumer {
                     return Err(failure("ordered source failed before record admission"));
                 }
                 let intent = crate::foreign::lock(&self.close_intent).clone();
-                let record = convert(
-                    batch.records[batch.offset].clone(),
-                    intent.as_ref(),
-                    host.platform,
-                )?;
-                if self.empty_setup {
-                    let receipt = host.central.try_admit_empty_ordered_record(
-                        &self.source,
-                        self.collection_id,
-                        record,
+                let admit = || {
+                    let record = convert(
+                        batch.records[batch.offset].clone(),
+                        intent.as_ref(),
+                        host.platform,
                     )?;
-                    if receipt == OrderedIngressReceipt::PendingCapacity {
-                        return Ok(false);
+                    if self.empty_setup {
+                        host.central.try_admit_empty_ordered_record(
+                            &self.source,
+                            self.collection_id,
+                            record,
+                        )
+                    } else {
+                        host.central.try_admit_mobile_ordered_record(
+                            self.collection_id,
+                            &self.source,
+                            record,
+                        )
                     }
-                } else {
-                    let receipt = host.central.try_admit_mobile_ordered_record(
-                        self.collection_id,
-                        &self.source,
-                        record,
-                    )?;
-                    if receipt == OrderedIngressReceipt::PendingCapacity {
-                        return Ok(false);
+                };
+                let receipt = admit().inspect_err(|err| {
+                    if is_admission_refusal(err) {
+                        *crate::foreign::lock(&self.refusal) = Some(err.clone());
                     }
+                })?;
+                if receipt == OrderedIngressReceipt::PendingCapacity {
+                    return Ok(false);
                 }
+                *crate::foreign::lock(&self.refusal) = None;
                 batch.offset += 1;
             }
             let fenced: Vec<OrderedRegistration> = batch

@@ -17,6 +17,9 @@
 //! belong to the session's background scope: a shared scope (one React
 //! Native module) keeps them past dispose, as legacy did (87/N8).
 
+#[path = "native_consumer.rs"]
+mod native_consumer;
+
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -436,6 +439,7 @@ pub(crate) struct SessionState {
     ops: Mutex<OpTable>,
     idle: Notify,
     admission: Mutex<AdmissionState>,
+    native_consumers: Mutex<native_consumer::Registry>,
     release_guard: tokio::sync::Mutex<()>,
     release_version: AtomicU64,
     last_release: Mutex<Option<Vec<Value>>>,
@@ -513,6 +517,7 @@ impl SessionState {
                 closing: false,
                 ordinary_ops: 0,
             }),
+            native_consumers: Mutex::default(),
             release_guard: tokio::sync::Mutex::new(()),
             release_version: AtomicU64::new(0),
             last_release: Mutex::new(None),
@@ -4279,21 +4284,6 @@ impl MobileSession {
                 } else {
                     None
                 };
-                if !staging.preferred_phy.is_empty()
-                    && matches!(
-                        self.peer_record(&peer_id)
-                            .await
-                            .and_then(|record| record.connection_state),
-                        Some(ConnectionState::Connecting | ConnectionState::Connected)
-                    )
-                {
-                    // The PHYs were chosen when the live link was
-                    // established; a lease on it could not honour them.
-                    return Err(unsupported(
-                        "connection.connect.preferred-phy",
-                        "the link is already established; request a PHY change with connection.request-phy",
-                    ));
-                }
                 let core_lease = self.state.core_name(&lease);
                 let reservation = if exact {
                     let mut guard = lock(&self.state.exact_leases);
@@ -4365,6 +4355,36 @@ impl MobileSession {
                     .pause_publication_for_test("connect-before-admission")
                     .await;
                 let section = host.radio.lock_connect_section(&peer_id, &ctl).await?;
+                // Check after the previous dial has settled. /3 publishes one
+                // lease per peer; another name would overwrite its disposal
+                // owner. The core already holds the lease even while the
+                // previous session result is waiting to be published.
+                if (!exact || !staging.preferred_phy.is_empty())
+                    && let Some(conflict) = central
+                        .with_live_connection_leases(&peer_id, |leases| {
+                            let prefix = self.state.core_name("");
+                            !exact
+                                && leases
+                                    .iter()
+                                    .any(|name| name != &core_lease && name.starts_with(&prefix))
+                        })
+                        .await
+                {
+                    if !staging.preferred_phy.is_empty() {
+                        return Err(unsupported(
+                            "connection.connect.preferred-phy",
+                            "the link is already established; request a PHY change with connection.request-phy",
+                        ));
+                    }
+                    if conflict {
+                        return Err(error(
+                            BleErrorCode::LifecycleInvalidState,
+                            BleErrorDomain::Connection,
+                            "connection.connect.admission",
+                        )
+                        .with_detail("release the current session lease before naming another"));
+                    }
+                }
                 host.radio.stage_connect(&peer_id, staging);
                 let mut reset_events = central.adapter_reset_events();
                 let connected = central
@@ -6458,6 +6478,19 @@ impl MobileSession {
             return lock(&self.state.last_release).clone().unwrap_or_default();
         }
         let host = &*self.host;
+        // Registration takes this same release guard. A rejected dispose
+        // leaves native control available to drain, stop and forget the owner.
+        if self.has_native_consumers() {
+            return vec![cleanup_failure(
+                "native-consumer",
+                &error(
+                    BleErrorCode::LifecycleInvalidState,
+                    BleErrorDomain::Cleanup,
+                    "session.dispose",
+                )
+                .with_detail("native consumer cleanup remains pending"),
+            )];
+        }
         lock(&self.state.admission).closing = true;
         // Cancel every other live op and wait for them to settle (the
         // dispose op itself is not in the live table: it has no id).

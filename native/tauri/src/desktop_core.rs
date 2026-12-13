@@ -1,3 +1,4 @@
+// native/tauri/src/desktop_core.rs
 //! Tauri scheduling authority: every BLE op schedules through one shared
 //! `ubm-desktop` [`DesktopCentral`].
 //!
@@ -290,6 +291,23 @@ impl<B: RadioBoundary> OrderedRecordingOwner
 /// method is a direct delegation to the shared [`DesktopCentral`]; none of
 /// them takes a lock across the radio call.
 pub trait CoreAuthority: Send + Sync {
+    /// Optional trusted-host surface. A custom dispatcher without a native
+    /// subscription authority must never create a second radio for this call.
+    fn native_consumer_supported(&self) -> bool {
+        false
+    }
+    fn reserve_native_consumer(
+        &self,
+        _lease: &str,
+        _declaration: crate::native_consumer::OrderedRecordingDeclaration,
+        _limits: crate::native_consumer::BatchLimits,
+    ) -> Result<Arc<dyn crate::native_consumer::NativeSubscription>, DesktopError> {
+        Err(DesktopError::new(
+            ubm_core::contracts::BleErrorCode::CapabilityUnsupported,
+            ubm_core::contracts::BleErrorDomain::Capability,
+            "tauri.native-consumer.reserve",
+        ))
+    }
     fn recording_reclaim_supported(&self) -> bool;
     fn group_marker_reservation<'a>(
         &'a self,
@@ -766,6 +784,17 @@ pub trait CoreAuthority: Send + Sync {
 }
 
 impl<B: RadioBoundary> CoreAuthority for DesktopCentral<B> {
+    fn native_consumer_supported(&self) -> bool {
+        DesktopCentral::native_consumer_supported(self)
+    }
+    fn reserve_native_consumer(
+        &self,
+        lease: &str,
+        declaration: crate::native_consumer::OrderedRecordingDeclaration,
+        limits: crate::native_consumer::BatchLimits,
+    ) -> Result<Arc<dyn crate::native_consumer::NativeSubscription>, DesktopError> {
+        crate::native_consumer::reserve(self.clone(), lease, declaration, limits)
+    }
     fn recording_reclaim_supported(&self) -> bool {
         self.boundary().ordered_recording_reclaim_supported()
     }

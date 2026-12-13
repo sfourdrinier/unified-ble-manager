@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use ubm_core::contracts::{BleErrorCode, BleErrorDomain};
 use ubm_desktop::DesktopError;
 
-const MAX_OWNERS: usize = 128;
+pub(crate) const MAX_OWNERS: usize = 128;
 const NONCE_BYTES: usize = 32;
 const TOKEN_BYTES: usize = 64;
 type Tag = Hmac<Sha256>;

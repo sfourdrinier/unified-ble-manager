@@ -5443,6 +5443,23 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         self.inner.peers.lock().await.get(peer_id).cloned()
     }
 
+    /// Inspect a live or establishing link under the core lock. A host
+    /// serializing connect options may need to reject a join before staging
+    /// a physical-only option. The callback must not block or reenter.
+    pub async fn with_live_connection_leases<T>(
+        &self,
+        peer_id: &str,
+        read: impl FnOnce(&[String]) -> T,
+    ) -> Option<T> {
+        let key = self.peer_key_for(peer_id).await?;
+        let core = self.inner.core.lock().await;
+        matches!(
+            core.connection_state(&key),
+            Some(ConnectionState::Connecting | ConnectionState::Connected)
+        )
+        .then(|| read(core.connection_leases(&key)))
+    }
+
     /// Every resolved radio peer with its core connection facts, ordered by
     /// radio peer id.
     pub async fn peer_records(&self) -> Vec<PeerRecord> {
@@ -6762,6 +6779,18 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         dest: &str,
         expected_generation: &str,
     ) -> Result<(), DesktopError> {
+        self.retain_admitted_connection_lease(peer_id, source, dest, expected_generation, None)
+            .await
+    }
+
+    pub(crate) async fn retain_admitted_connection_lease(
+        &self,
+        peer_id: &str,
+        source: &str,
+        dest: &str,
+        expected_generation: &str,
+        admission: Option<&ubm_core::central::OperationAdmission>,
+    ) -> Result<(), DesktopError> {
         const OP: &str = "connection.retain";
         let peer_key = self.known_peer_key(peer_id).await?;
         let gate = {
@@ -6788,6 +6817,15 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             return Err(contract_error(
                 BleErrorCode::OperationReset,
+                BleErrorDomain::Connection,
+                OP,
+            ));
+        }
+        if let Some(expected) = admission
+            && core.connection_lease_admission(&peer_key, source).as_ref() != Some(expected)
+        {
+            return Err(contract_error(
+                BleErrorCode::OwnershipDenied,
                 BleErrorDomain::Connection,
                 OP,
             ));
@@ -6985,6 +7023,35 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 )
                 .with_detail("previous half-open connection cleanup remains owned"));
             }
+            self.refuse_before_admission(&ctl, "connection.connect")?;
+            if core.connection_establishment_pending(&peer_key) {
+                return Err(contract_error(
+                    BleErrorCode::ConnectionAlreadyOwned,
+                    BleErrorDomain::Connection,
+                    "connection.connect",
+                ));
+            }
+            if core.connection_state(&peer_key) == Some(ConnectionState::Connected)
+                && core.holds_lease(&peer_key, lease)
+            {
+                // Service-change recovery re-enters connect on its own live
+                // lease. Preserve its exact release token and ownership count.
+                if core.lease_accepts_work(&peer_key, lease)
+                    && let Some(existing) = core.connection_lease_admission(&peer_key, lease)
+                {
+                    *admitted = Some(existing);
+                    return Ok(ConnectionHandle {
+                        connection_generation: core.connection_generation(&peer_key),
+                        peer_key,
+                    });
+                }
+                return Err(contract_error(
+                    BleErrorCode::LifecycleInvalidState,
+                    BleErrorDomain::Connection,
+                    "connection.connect.admission",
+                ));
+            }
+            let effects_before = core.typed_effects().len();
             let mut out = batch();
             let admission = core
                 .connect_with_admission(
@@ -6996,10 +7063,34 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 )
                 .map_err(DesktopError::from)?;
             let id = admission.operation_id().clone();
-            publish_or_refuse(&mut core, &ctl.ticket, &id, "connection.connect", None)?;
+            let borrowed = core.typed_effects()[effects_before..].iter().any(|effect| {
+                effect.kind() == CentralEffectKind::Borrow && effect.operation_id() == &id
+            });
+            let dispatch =
+                publish_or_refuse(&mut core, &ctl.ticket, &id, "connection.connect", None)
+                    .and_then(|()| core.dispatch_op(&id, &mut out).map_err(DesktopError::from));
+            if borrowed {
+                // Lease admission is local. Settle under this same lock. A
+                // second radio connect could evict the live GATT graph, and
+                // its cancellation cleanup could disconnect the first owner.
+                let result = dispatch.and_then(|_| {
+                    let handle = ConnectionHandle {
+                        connection_generation: core.connection_generation(&peer_key),
+                        peer_key: peer_key.clone(),
+                    };
+                    Self::settle_dispatched_success(&mut core, &id, handle, "connection.connect")
+                });
+                if result.is_err() {
+                    core.release_lease(&peer_key, lease, now_ms(), &mut out)
+                        .map_err(DesktopError::from)?;
+                } else {
+                    *admitted = Some(admission);
+                    lock_std(&self.inner.retired_leases).remove(&(peer_key, lease.to_owned()));
+                }
+                return result;
+            }
+            dispatch?;
             *admitted = Some(admission);
-            core.dispatch_op(&id, &mut out)
-                .map_err(DesktopError::from)?;
             (
                 id,
                 core.connection_generation(&peer_key),
@@ -8587,10 +8678,10 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             .collect())
     }
 
-    /// Settle a dispatched GATT verb whose radio call returned `Ok` (F03):
+    /// Settle a dispatched operation after local admission or radio success (F03):
     /// the core winner is the caller result; a stale-handle cause reports
     /// `gatt.stale-handle`.
-    fn settle_gatt_success<T>(
+    fn settle_dispatched_success<T>(
         core: &mut Central,
         operation: &OperationId,
         value: T,
@@ -8793,7 +8884,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                     Some(ConnectionState::Connected)
                 );
                 if link_live {
-                    Self::settle_gatt_success(&mut core, &operation, read, "gatt.read")
+                    Self::settle_dispatched_success(&mut core, &operation, read, "gatt.read")
                 } else {
                     // The OS reported the link lost: the same word every
                     // host reports (owner decision, 5.0). A release the app
@@ -9148,7 +9239,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             Wait::Done(Ok(())) => {
                 let mut core = self.inner.core.lock().await;
-                Self::settle_gatt_success(&mut core, &operation, (), "gatt.write")
+                Self::settle_dispatched_success(&mut core, &operation, (), "gatt.write")
             }
             Wait::Done(Err(error)) => {
                 let mut core = self.inner.core.lock().await;
@@ -9239,7 +9330,12 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             Wait::Done(Ok(bytes)) => {
                 let mut core = self.inner.core.lock().await;
-                Self::settle_gatt_success(&mut core, &operation, bytes, "gatt.read-descriptor")
+                Self::settle_dispatched_success(
+                    &mut core,
+                    &operation,
+                    bytes,
+                    "gatt.read-descriptor",
+                )
             }
             Wait::Done(Err(error)) => {
                 let mut core = self.inner.core.lock().await;
@@ -9348,7 +9444,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
         {
             Wait::Done(Ok(())) => {
                 let mut core = self.inner.core.lock().await;
-                Self::settle_gatt_success(&mut core, &operation, (), "gatt.write-descriptor")
+                Self::settle_dispatched_success(&mut core, &operation, (), "gatt.write-descriptor")
             }
             Wait::Done(Err(error)) => {
                 let mut core = self.inner.core.lock().await;
@@ -11647,7 +11743,16 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                     let central = DesktopCentral {
                         inner: Arc::clone(&inner),
                     };
-                    if inner.ordered_batches.get(&peer, collection).is_some() {
+                    // A recording or native receiver alone has its cleanup
+                    // token. Wake that owner instead of recording a spurious
+                    // ownership denial from an anonymous cleanup attempt.
+                    if let Some(owner) = inner.ordered_batches.get(&peer, collection) {
+                        let owner = owner.lock().await;
+                        if lock_std(&owner.delivery_state).recording_owner.is_some() {
+                            owner.data_ready.notify_one();
+                            return;
+                        }
+                        drop(owner);
                         let retry: std::pin::Pin<
                             Box<
                                 dyn Future<Output = Result<OrderedCleanupOutcome, DesktopError>>
@@ -19497,6 +19602,49 @@ mod adapter_tests {
         central.shutdown().await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn connect_cannot_borrow_an_unsettled_establishment_even_after_a_radio_event() {
+        let central = open().await;
+        central.boundary().block_op(FaultOp::Connect);
+        let mut pending = Box::pin(central.connect("pending", "owner", OpControl::unbounded()));
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(
+                pending.as_mut().poll(cx).is_pending()
+            ))
+            .await
+        );
+        let original_calls = central.boundary().calls();
+        for early_event in [false, true] {
+            if early_event {
+                super::reconcile_connected(&central.inner, "pending").await;
+            }
+            let error = central
+                .connect("pending", "borrower", OpControl::budget_ms(50))
+                .await
+                .expect_err("unsettled acquisition can still fail or be cancelled");
+            assert_eq!(error.code_str(), "connection.already-owned");
+        }
+        central.boundary().unblock_op(FaultOp::Connect);
+        let handle = pending
+            .await
+            .expect("original owner still acquires the link");
+        let cancelled = OpControl::unbounded();
+        cancelled.ticket.request_cancel();
+        let error = central
+            .connect("pending", "borrower", cancelled)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code_str(), "operation.aborted");
+        assert_eq!(
+            central
+                .with_core(|core| core.connection_lease_count(&handle.peer_key))
+                .await,
+            1
+        );
+        assert_eq!(central.boundary().calls(), original_calls);
+        central.shutdown().await;
+    }
+
     #[tokio::test]
     async fn connect_shares_live_link_by_default() {
         // FX1B: sharing is the default — a second connect leases the live
@@ -19516,8 +19664,11 @@ mod adapter_tests {
             .with_core(|core| core.connection_state(&handle.peer_key))
             .await;
         assert_eq!(state, Some(ConnectionState::Connected));
-        let joined = central
-            .connect("peer-1", "lease-b", OpControl::budget_ms(5000))
+        central
+            .boundary()
+            .fail_next(FaultOp::Connect, "link already active");
+        let (joined, admission) = central
+            .connect_with_admission("peer-1", "lease-b", OpControl::budget_ms(5000))
             .await
             .expect("second lease joins the live link");
         assert_eq!(
@@ -19528,6 +19679,34 @@ mod adapter_tests {
             .with_core(|core| core.connection_lease_count(&handle.peer_key))
             .await;
         assert_eq!(leases, 2, "two leases on the shared link");
+        let (_, retry) = central
+            .connect_with_admission("peer-1", "lease-b", OpControl::unbounded())
+            .await
+            .expect("service-change recovery keeps the same lease");
+        assert_eq!(retry, admission, "the original release token remains valid");
+        assert_eq!(
+            central
+                .with_core(|core| core.connection_lease_count(&handle.peer_key))
+                .await,
+            2
+        );
+        assert!(
+            !central
+                .release_connection_lease_exact(
+                    "peer-1",
+                    "lease-b",
+                    &admission,
+                    OpControl::unbounded()
+                )
+                .await
+                .expect("release the borrowed lease only")
+        );
+        assert_eq!(
+            central
+                .with_core(|core| core.connection_lease_count(&handle.peer_key))
+                .await,
+            1
+        );
         central
             .disconnect("peer-1", "lease-a", OpControl::unbounded())
             .await
@@ -19836,31 +20015,21 @@ mod adapter_tests {
                 ))
                 .await
             );
+            let peer_key = central.peer_key_for("peer").await.unwrap();
             let generation = central
-                .with_core(|core| core.connection_generation("platform-guid:peer"))
-                .await;
-            let mut second = Box::pin(central.connect("peer", "b", OpControl::unbounded()));
-            assert!(
-                std::future::poll_fn(|cx| std::task::Poll::Ready(
-                    second.as_mut().poll(cx).is_pending()
-                ))
+                .with_core(|core| core.connection_generation(&peer_key))
                 .await
-            );
+                .unwrap();
+            let second = central
+                .connect("peer", "b", OpControl::budget_ms(100))
+                .await
+                .expect_err("an unsettled generation cannot be borrowed");
+            assert_eq!(second.code_str(), "connection.already-owned");
             assert_eq!(
                 central
-                    .boundary()
-                    .calls()
-                    .iter()
-                    .filter(|call| call.as_str() == "connect")
-                    .count(),
-                2,
-                "both native acquisitions admitted"
-            );
-            assert_eq!(
-                central
-                    .with_core(|core| core.connection_generation("platform-guid:peer"))
+                    .with_core(|core| core.connection_lease_count(&peer_key))
                     .await,
-                generation
+                1
             );
             if explicit_cancel {
                 central.cancel(&ticket).await.unwrap();
@@ -19874,21 +20043,32 @@ mod adapter_tests {
                 .await
             );
             central.boundary().unblock_all(FaultOp::Connect);
-            let second_state =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(second.as_mut().poll(cx))).await;
-            assert!(
-                !matches!(&second_state, std::task::Poll::Ready(Ok(_))),
-                "B cannot return an unusable handle: {second_state:?}"
-            );
             central.boundary().unblock_op(FaultOp::Disconnect);
-            let a = first.await;
-            let b = match second_state {
-                std::task::Poll::Ready(result) => result,
-                std::task::Poll::Pending => second.await,
-            };
-            assert!(a.is_err());
-            assert_eq!(b.unwrap_err().code_str(), "connection.stale");
+            let error = first.await.unwrap_err();
+            assert_eq!(
+                error.code_str(),
+                if explicit_cancel {
+                    "operation.aborted"
+                } else {
+                    "connection.failed"
+                }
+            );
             assert!(!central.boundary().link_connected("peer"));
+            assert_eq!(
+                central
+                    .boundary()
+                    .calls()
+                    .iter()
+                    .filter(|call| call.as_str() == "connect")
+                    .count(),
+                1,
+                "neither the refused borrower nor cleanup can redial the lost link"
+            );
+            let retry = central
+                .connect("peer", "b", OpControl::unbounded())
+                .await
+                .unwrap();
+            assert_ne!(retry.connection_generation.unwrap(), generation);
             assert!(central.shutdown().await.is_released());
         }
     }
@@ -19897,13 +20077,7 @@ mod adapter_tests {
     async fn half_open_cleanup_refused_overlap_keeps_other_peer_usable() {
         let central = open().await;
         ready_peer(&central, "other", vec![hrm_service()]).await;
-        central.boundary().block_op(FaultOp::Connect);
         central.boundary().block_op(FaultOp::Disconnect);
-        let mut b = Box::pin(central.connect("peer", "b", OpControl::unbounded()));
-        assert!(
-            std::future::poll_fn(|cx| std::task::Poll::Ready(b.as_mut().poll(cx).is_pending()))
-                .await
-        );
         central
             .boundary()
             .fail_next(FaultOp::Connect, "ordinary A refusal");
@@ -19918,16 +20092,19 @@ mod adapter_tests {
                 .await,
             Some(super::ConnectionState::Lost)
         );
-        central.boundary().unblock_all(FaultOp::Connect);
+        // A refusal retains physical cleanup. A replacement must wait for
+        // that receipt and cannot attach to the lost generation.
+        let old = central
+            .with_core(|core| core.connection_generation("platform-guid:peer"))
+            .await
+            .unwrap();
+        let calls = central.boundary().calls();
+        let mut b = Box::pin(central.connect("peer", "b", OpControl::unbounded()));
         assert!(
             std::future::poll_fn(|cx| std::task::Poll::Ready(b.as_mut().poll(cx).is_pending()))
                 .await
         );
-        central.boundary().unblock_op(FaultOp::Disconnect);
-        let (a, b) = tokio::join!(a, b);
-        assert_eq!(a.unwrap_err().code_str(), "connection.failed");
-        assert_eq!(b.unwrap_err().code_str(), "connection.stale");
-        assert!(!central.boundary().link_connected("peer"));
+        assert_eq!(central.boundary().calls(), calls, "no dial during cleanup");
         assert!(central.boundary().link_connected("other"));
         assert_eq!(
             central
@@ -19937,6 +20114,12 @@ mod adapter_tests {
                 .value,
             vec![0x42]
         );
+        central.boundary().unblock_op(FaultOp::Disconnect);
+        assert_eq!(a.await.unwrap_err().code_str(), "connection.failed");
+        assert!(!central.boundary().link_connected("peer"));
+        let replacement = b.await.unwrap();
+        assert_ne!(replacement.connection_generation.unwrap(), old);
+        assert!(central.boundary().link_connected("peer"));
         assert!(central.shutdown().await.is_released());
     }
 
@@ -29049,6 +29232,7 @@ mod adapter_tests {
     }
 
     include!("central/reclaim_authority_regression_tests.rs");
+    include!("central/native_consumer_tests.rs");
 
     #[tokio::test]
     async fn recorder_start_receipt_replays_after_waiter_cancellation() {

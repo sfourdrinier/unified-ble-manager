@@ -1,3 +1,4 @@
+// native/tauri/src/dispatcher_packet_b_tests.rs
 //! PR #210 packet B acceptance: the Tauri dispatcher over one shared
 //! `DesktopCentral` on a scripted `FakeRadio` (no hardware).
 //!
@@ -12624,4 +12625,126 @@ async fn revoked_marker_transaction_is_accounted_before_orphan_ack() {
             .await
             .is_empty());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_consumer_survives_renderer_release_until_explicit_drain() {
+    use crate::native_consumer::{
+        BatchLimits, OrderedCleanupOutcome, OrderedRecordingDeclaration, OrderedRecordingMember,
+        Poll, Progress, Record,
+    };
+    let harness = Harness::new().await;
+    let peer = "host-owned";
+    assert!(harness
+        .dispatcher
+        .native_consumer_supported()
+        .await
+        .unwrap());
+    harness.connect(peer).await;
+    let native = harness.dispatcher.native_connection(peer).await.unwrap();
+    native.connect(OpControl::unbounded()).await.unwrap();
+    let database = native.discover(OpControl::unbounded()).await.unwrap();
+    let declaration = OrderedRecordingDeclaration {
+        peer_id: peer.into(),
+        connection_generation: database.connection_generation.unwrap(),
+        database_generation: database.database_generation.unwrap(),
+        members: vec![OrderedRecordingMember {
+            member_id: 3,
+            public_member_id: "measurement".into(),
+            selector: DesktopCentral::<FakeRadio>::selector(
+                HRM_SERVICE,
+                Some(0),
+                Some(NOTIFY_ONLY),
+                Some(0),
+                None,
+                None,
+            )
+            .unwrap(),
+            delivery: None,
+            preference: None,
+        }],
+        max_items: 8,
+        max_bytes: 128,
+        max_controls: 8,
+    };
+    let limits = BatchLimits {
+        max_items: 1,
+        max_bytes: 128,
+        max_age: Duration::from_millis(10),
+    };
+    let mut other_peer = declaration.clone();
+    other_peer.peer_id = "another-peer".into();
+    assert!(native.reserve(other_peer, limits).await.is_err());
+    let consumer = native.reserve(declaration, limits).await.unwrap();
+    assert!(harness.radio().enable_epochs().is_empty());
+    consumer.open(OpControl::unbounded()).await.unwrap();
+    let id = consumer.collection_id();
+    drop(consumer);
+    drop(native);
+
+    let cleanup = harness.dispatcher.release(&harness.key()).await;
+    assert!(super::is_released(&cleanup), "{cleanup:?}");
+    assert_eq!(count(&harness.radio().calls(), "connect"), 1);
+    let replacement = harness.other_caller().await;
+    replacement.connect(peer).await;
+    let cleanup = replacement.dispatcher.release(&replacement.key()).await;
+    assert!(super::is_released(&cleanup), "{cleanup:?}");
+    assert_eq!(count(&harness.radio().calls(), "connect"), 1);
+    assert_eq!(count(&harness.radio().calls(), "disconnect"), 0);
+    let shutdown = harness.dispatcher.authority_shutdown().await;
+    assert!(!shutdown.orphan_failures.is_empty());
+    assert!(!harness.central.is_shut_down());
+
+    harness.notify(peer, NOTIFY_ONLY, vec![0, 88]);
+    let native = harness.dispatcher.native_connection(peer).await.unwrap();
+    let consumer = native.consumer(id).await.unwrap();
+    let batch = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(batch) = consumer.prepare().await.unwrap() {
+                break batch;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        &batch.deliveries[0].poll,
+        Poll::Record(Record::Value { member: 3, value, .. }) if value == &[0, 88]
+    ));
+    assert!(native.close(OpControl::unbounded()).await.is_err());
+    consumer
+        .acknowledge(batch.id, Progress::Durable)
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, async {
+        while consumer.stop(OpControl::unbounded()).await.unwrap()
+            != OrderedCleanupOutcome::Released
+        {
+            if let Some(batch) = consumer.prepare().await.unwrap() {
+                consumer
+                    .acknowledge(batch.id, Progress::Durable)
+                    .await
+                    .unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    harness
+        .radio()
+        .fail_next(FaultOp::Disconnect, "physical release refused");
+    assert!(native.close(OpControl::unbounded()).await.is_err());
+    native.close(OpControl::unbounded()).await.unwrap();
+    native.close(OpControl::unbounded()).await.unwrap();
+    assert_eq!(count(&harness.radio().calls(), "disconnect"), 2);
+    assert!(native.connect(OpControl::unbounded()).await.is_err());
+    assert!(harness
+        .dispatcher
+        .authority_shutdown()
+        .await
+        .core
+        .unwrap()
+        .is_released());
+    assert!(harness.dispatcher.native_connection(peer).await.is_err());
 }

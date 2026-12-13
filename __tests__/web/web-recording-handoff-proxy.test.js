@@ -42,112 +42,168 @@ function bus(drop = () => false) {
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 15))
 
-test('lost acceptance is retried and an abandoned acceptance expires', async () => {
-  let dropped = false
-  const network = bus(message => {
-    if (!dropped && JSON.parse(message).t === 'accepted') {
-      dropped = true
-      return true
-    }
-    return false
+// Keep WebCrypto and packet delivery real. Advance protocol deadlines only
+// after observing the packet that the test actually intends to lose.
+describe('recording handoff packet loss', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] })
   })
-  const owner = await handoffOwner({
-    crypto: webcrypto,
-    channel: network.channel(),
-    // The retry is asynchronous WebCrypto work on both peers. This test proves
-    // recovery of a lost acceptance; the following case independently proves
-    // short-lifetime abandonment, so do not make recovery depend on a narrow
-    // scheduler window.
-    lifetimeMs: 1500,
-    execute: async x => x
+  afterEach(() => {
+    jest.useRealTimers()
   })
-  const client = await importWebRecordingHandoff({
-    crypto: webcrypto,
-    channel: network.channel(),
-    ticket: owner.ticket,
-    timeoutMs: 1000
-  })
-  expect(await client.request('1', 'alive', 400)).toBe('alive')
-  client.close()
-  owner.close()
 
-  const abandoned = bus(message => JSON.parse(message).t === 'accepted')
-  const onClose = jest.fn()
-  const other = await handoffOwner({
-    crypto: webcrypto,
-    channel: abandoned.channel(),
-    lifetimeMs: 120,
-    execute: async x => x,
-    onClose
-  })
-  await expect(
-    importWebRecordingHandoff({ crypto: webcrypto, channel: abandoned.channel(), ticket: other.ticket, timeoutMs: 60 })
-  ).rejects.toMatchObject({ code: 'timeout' })
-  await new Promise(resolve => setTimeout(resolve, 150))
-  expect(onClose).toHaveBeenCalledTimes(1)
-  other.close()
-})
+  function losePacket(matches, repeat = false) {
+    const dropped = Promise.withResolvers()
+    let lost = false
+    const network = bus(wire => {
+      if ((!lost || repeat) && matches(JSON.parse(wire))) {
+        lost = true
+        dropped.resolve()
+        return true
+      }
+      return false
+    })
+    return { network, dropped: dropped.promise }
+  }
 
-test('release waits until a lost operation receipt is recovered and retired', async () => {
-  let dropped = false
-  const network = bus(message => {
-    if (!dropped && JSON.parse(message).d === 'owner') {
-      dropped = true
-      return true
-    }
-    return false
+  test('lost acceptance is retried', async () => {
+    const { network, dropped } = losePacket(message => message.t === 'accepted')
+    const owner = await handoffOwner({
+      crypto: webcrypto,
+      channel: network.channel(),
+      lifetimeMs: 1500,
+      execute: async x => x
+    })
+    const connecting = importWebRecordingHandoff({
+      crypto: webcrypto,
+      channel: network.channel(),
+      ticket: owner.ticket,
+      timeoutMs: 1000
+    })
+    await dropped
+    await jest.advanceTimersByTimeAsync(100)
+    const client = await connecting
+    expect(await client.request('1', 'alive', 400)).toBe('alive')
+    client.close()
+    owner.close()
   })
-  const execute = jest.fn(async () => 'effect')
-  const onRelease = jest.fn()
-  const owner = await handoffOwner({
-    crypto: webcrypto,
-    channel: network.channel(),
-    lifetimeMs: 1000,
-    execute,
-    onRelease
-  })
-  const client = await importWebRecordingHandoff({
-    crypto: webcrypto,
-    channel: network.channel(),
-    ticket: owner.ticket,
-    timeoutMs: 500
-  })
-  await expect(client.request('1', 'work', 40)).rejects.toMatchObject({ code: 'timeout' })
-  await expect(client.release(40)).rejects.toMatchObject({ code: 'timeout' })
-  expect(onRelease).not.toHaveBeenCalled()
-  expect(await client.request('1', 'work', 500)).toBe('effect')
-  client.retire('1')
-  await client.release(500)
-  expect(onRelease).toHaveBeenCalledTimes(1)
-  expect(execute).toHaveBeenCalledTimes(1)
-  owner.close()
-})
 
-test('oversized result yields a replayable bounded completed outcome', async () => {
-  let dropped = false
-  const network = bus(message => {
-    if (!dropped && JSON.parse(message).d === 'owner') {
-      dropped = true
-      return true
-    }
-    return false
+  test('an abandoned acceptance expires only at the owner deadline', async () => {
+    const { network, dropped } = losePacket(message => message.t === 'accepted', true)
+    const onClose = jest.fn()
+    const owner = await handoffOwner({
+      crypto: webcrypto,
+      channel: network.channel(),
+      lifetimeMs: 120,
+      execute: async x => x,
+      onClose
+    })
+    const expired = expect(
+      importWebRecordingHandoff({ crypto: webcrypto, channel: network.channel(), ticket: owner.ticket, timeoutMs: 60 })
+    ).rejects.toMatchObject({ code: 'timeout' })
+    await dropped
+    await jest.advanceTimersByTimeAsync(60)
+    await expired
+    expect(onClose).not.toHaveBeenCalled()
+    await jest.advanceTimersByTimeAsync(60)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    owner.close()
   })
-  const execute = jest.fn(async () => 'x'.repeat(65536))
-  const owner = await handoffOwner({ crypto: webcrypto, channel: network.channel(), lifetimeMs: 1000, execute })
-  const client = await importWebRecordingHandoff({
-    crypto: webcrypto,
-    channel: network.channel(),
-    ticket: owner.ticket,
-    timeoutMs: 500
+
+  async function loseReceipt(execute, onRelease) {
+    const { network, dropped } = losePacket(message => message.d === 'owner')
+    const owner = await handoffOwner({
+      crypto: webcrypto,
+      channel: network.channel(),
+      lifetimeMs: 1000,
+      execute,
+      onRelease
+    })
+    const client = await importWebRecordingHandoff({
+      crypto: webcrypto,
+      channel: network.channel(),
+      ticket: owner.ticket,
+      timeoutMs: 500
+    })
+    const expired = expect(client.request('1', 'work', 40)).rejects.toMatchObject({ code: 'timeout' })
+    await dropped
+    await jest.advanceTimersByTimeAsync(40)
+    await expired
+    return { owner, client }
+  }
+
+  test('release waits until a lost operation receipt is recovered and retired', async () => {
+    const execute = jest.fn(async () => 'effect')
+    const onRelease = jest.fn()
+    const { owner, client } = await loseReceipt(execute, onRelease)
+    const blocked = expect(client.release(40)).rejects.toMatchObject({ code: 'timeout' })
+    await jest.advanceTimersByTimeAsync(40)
+    await blocked
+    expect(onRelease).not.toHaveBeenCalled()
+    expect(await client.request('1', 'work', 500)).toBe('effect')
+    expect(onRelease).not.toHaveBeenCalled()
+    client.retire('1')
+    await client.release(500)
+    expect(onRelease).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledTimes(1)
+    owner.close()
   })
-  await expect(client.request('1', 'work', 40)).rejects.toMatchObject({ code: 'timeout' })
-  await expect(client.request('1', 'work', 500)).rejects.toMatchObject({
-    code: 'result-too-large',
-    outcome: 'completed'
+
+  test('oversized result yields a replayable bounded completed outcome', async () => {
+    const execute = jest.fn(async () => 'x'.repeat(65536))
+    const { owner, client } = await loseReceipt(execute)
+    await expect(client.request('1', 'work', 500)).rejects.toMatchObject({
+      code: 'result-too-large',
+      outcome: 'completed'
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    client.close()
+    owner.close()
   })
-  expect(execute).toHaveBeenCalledTimes(1)
-  client.close()
-  owner.close()
+
+  test('lost confirmation and confirmation acknowledgement reconcile without a second endpoint', async () => {
+    const confirmed = Promise.withResolvers()
+    const retried = Promise.withResolvers()
+    let confirmDropped = false
+    let acknowledgementDropped = false
+    const network = bus(message => {
+      const type = JSON.parse(message).t
+      if (type === 'confirm' && !confirmDropped) {
+        confirmDropped = true
+        return true
+      }
+      if (type === 'confirmed') {
+        if (!acknowledgementDropped) {
+          acknowledgementDropped = true
+          confirmed.resolve()
+          return true
+        }
+        retried.resolve()
+      }
+      return false
+    })
+    const owner = await handoffOwner({
+      crypto: webcrypto,
+      channel: network.channel(),
+      lifetimeMs: 250,
+      execute: async x => x
+    })
+    const client = await importWebRecordingHandoff({
+      crypto: webcrypto,
+      channel: network.channel(),
+      ticket: owner.ticket,
+      timeoutMs: 200
+    })
+    expect(confirmDropped).toBe(true)
+    await jest.advanceTimersByTimeAsync(50)
+    await confirmed.promise
+    await jest.advanceTimersByTimeAsync(50)
+    await retried.promise
+    await jest.advanceTimersByTimeAsync(220)
+    expect(await client.request('1', 'live', 300)).toBe('live')
+    client.close()
+    owner.close()
+  })
 })
 
 test('unauthenticated floods are shed without closing the live owner', async () => {
@@ -266,40 +322,6 @@ test('normalized owner errors preserve typed safe platform details', async () =>
     timeoutMs: 500
   })
   await expect(client.request('1', 'work', 500)).rejects.toMatchObject({ normalized })
-  client.close()
-  owner.close()
-})
-
-test('lost confirmation and confirmation acknowledgement reconcile without a second endpoint', async () => {
-  let confirmDropped = false
-  let acknowledgementDropped = false
-  const network = bus(message => {
-    const type = JSON.parse(message).t
-    if (type === 'confirm' && !confirmDropped) {
-      confirmDropped = true
-      return true
-    }
-    if (type === 'confirmed' && !acknowledgementDropped) {
-      acknowledgementDropped = true
-      return true
-    }
-    return false
-  })
-  const owner = await handoffOwner({
-    crypto: webcrypto,
-    channel: network.channel(),
-    lifetimeMs: 250,
-    execute: async x => x
-  })
-  const client = await importWebRecordingHandoff({
-    crypto: webcrypto,
-    channel: network.channel(),
-    ticket: owner.ticket,
-    timeoutMs: 200
-  })
-  await new Promise(resolve => setTimeout(resolve, 320))
-  expect(confirmDropped && acknowledgementDropped).toBe(true)
-  expect(await client.request('1', 'live', 300)).toBe('live')
   client.close()
   owner.close()
 })

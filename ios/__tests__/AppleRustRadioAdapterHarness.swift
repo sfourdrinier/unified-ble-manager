@@ -568,7 +568,7 @@ final class Harness {
   func invoke(_ op: String, _ args: [String: Any]) -> [String: Any] {
     let args = admitted(op, args)
     let (envelope, failure): (String?, String?) = waitFor(op) { done in
-      self.sessions.invoke(sessionId: self.sessionId, op: op, argsJson: jsonText(args)) { done(($0, $1)) }
+      self.sessions.invoke(sessionId: self.sessionId, ownerToken: self.token, op: op, argsJson: jsonText(args)) { done(($0, $1)) }
     }
     check(failure == nil, "\(op) was refused: \(failure ?? "")")
     return json(envelope!)
@@ -592,7 +592,7 @@ final class Harness {
       var more = true
       while more {
         let (text, failure): (String?, String?) = waitFor("drain") { done in
-          self.sessions.drain(sessionId: self.sessionId, maxItems: 256, maxBytes: 65536) { done(($0, $1)) }
+          self.sessions.drain(sessionId: self.sessionId, ownerToken: self.token, maxItems: 256, maxBytes: 65536) { done(($0, $1)) }
         }
         check(failure == nil, "drain refused: \(failure ?? "")")
         let page = json(text!)
@@ -3286,14 +3286,14 @@ final class Harness {
     check(other.1 == nil, "second manager open refused: \(other.1 ?? "")")
     let otherId = String((json(other.0!)["sessionId"] as! NSNumber).uint64Value)
     let otherClaim: (String?, String?) = waitFor("second manager claim") { done in
-      self.sessions.invoke(sessionId: otherId, op: "peers.claim-restored", argsJson: jsonText(["maxPeers": 1023])) {
+      self.sessions.invoke(sessionId: otherId, ownerToken: self.token, op: "peers.claim-restored", argsJson: jsonText(["maxPeers": 1023])) {
         done(($0, $1))
       }
     }
     let otherValue = json(otherClaim.0 ?? "{}")
     check(otherValue["ok"] as? Bool == true && claimedPeers(otherValue["value"] as Any).isEmpty,
           "a second manager re-adopted restored peers: \(otherClaim)")
-    let otherClosed: String? = waitFor("second manager close") { done in self.sessions.closeSession(otherId) { done($0) } }
+    let otherClosed: String? = waitFor("second manager close") { done in self.sessions.closeSession(otherId, ownerToken: self.token) { done($0) } }
     check(otherClosed == nil, "second manager close failed: \(otherClosed ?? "")")
 
     // Scan + advertisements (manufacturer split, short section surfaced).
@@ -3426,7 +3426,7 @@ final class Harness {
     // Cancellation of an in-flight connect: the OS work is withdrawn.
     let hanging = DispatchSemaphore(value: 0)
     var hangingEnvelope: String?
-    sessions.invoke(sessionId: sessionId, op: "connection.connect",
+    sessions.invoke(sessionId: sessionId, ownerToken: self.token, op: "connection.connect",
                     argsJson: jsonText(self.admitted("connection.connect", ["peerId": "HANG", "lease": "lease-h", "operationId": "op-hang"]))) { envelope, _ in
       hangingEnvelope = envelope
       hanging.signal()
@@ -3517,20 +3517,21 @@ final class Harness {
     check(wakeIds == [sessionId], "wakes must name this session as a decimal string: \(wakeIds)")
 
     // Close: dispose through Rust, forget the lease, idempotent afterwards.
-    let closed: String? = waitFor("close") { done in self.sessions.closeSession(self.sessionId) { done($0) } }
+    let closed: String? = waitFor("close") { done in self.sessions.closeSession(self.sessionId, ownerToken: self.token) { done($0) } }
     check(closed == nil, "close failed: \(closed ?? "")")
     check(driver.onQueue { self.driver.calls.contains("disconnect R") }, "dispose did not release the adopted link")
-    let again: String? = waitFor("close again") { done in self.sessions.closeSession(self.sessionId) { done($0) } }
+    let again: String? = waitFor("close again") { done in self.sessions.closeSession(self.sessionId, ownerToken: self.token) { done($0) } }
     check(again == nil, "second close is not idempotent")
     let afterClose: (String?, String?) = waitFor("invoke after close") { done in
-      self.sessions.invoke(sessionId: self.sessionId, op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
+      self.sessions.invoke(sessionId: self.sessionId, ownerToken: self.token, op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
     }
     check(json(afterClose.1 ?? "{}")["code"] as? String == "lifecycle.destroyed", "closed session: \(afterClose)")
     let badDrain: (String?, String?) = waitFor("bad drain") { done in
-      self.sessions.drain(sessionId: self.sessionId, maxItems: 0.5, maxBytes: 10) { done(($0, $1)) }
+      self.sessions.drain(sessionId: self.sessionId, ownerToken: self.token, maxItems: 0.5, maxBytes: 10) { done(($0, $1)) }
     }
     check(json(badDrain.1 ?? "{}")["code"] as? String == "argument.invalid", "fractional drain: \(badDrain)")
 
+    nativeSessionChecks()
     lifecycleCleanupChecks()
     coldWarmAdmissionChecks()
     queuedWarmReplacementChecks()
@@ -4273,6 +4274,125 @@ final class Harness {
     print("[AppleRustRadioAdapterHarness] warm canonical controls preserve seed refusal, claim replay, disposal and actual wake history.")
   }
 
+  func nativeSessionChecks() {
+    let gate = DisposalGate()
+    let lifecycle = UnifiedBleRustCoreSessions(installer: { _ in self.host }, disposeInvoker: gate.invoke)
+    let module = NSObject()
+    let moduleOpen: (String?, String?) = waitFor("module open") { done in
+      lifecycle.openSession("js", expectedWireRevision: mobileWireRevision(), ownerToken: module, onWake: { _ in }) {
+        done(($0, $1))
+      }
+    }
+    guard let moduleId = (json(moduleOpen.0 ?? "{}")["sessionId"] as? NSNumber)?.stringValue else {
+      fatalError("module session missing")
+    }
+    lifecycle.openNativeSession(owner: "host", expectedWireRevision: "ubm-mobile-wire/0", onWake: {
+      check(false, "a rejected native admission received a wake")
+    }) { lease, failure in
+      check(lease == nil && json(failure ?? "{}")["code"] as? String == "protocol.incompatible",
+            "native admission bypassed wire negotiation")
+    }
+    let wake = DispatchSemaphore(value: 0)
+    let releaseWake = DispatchSemaphore(value: 0)
+    var callbacks = 0 // Accessed only by this lease's serial wake handler.
+    let opened: (UnifiedBleRustCoreSessions.NativeSession?, String?) = waitFor("native open") { done in
+      lifecycle.openNativeSession(owner: "host", onWake: {
+        callbacks += 1
+        check(callbacks <= 2, "a burst during a suspended callback was not coalesced")
+        wake.signal()
+        check(releaseWake.wait(timeout: .now() + timeout) == .success, "native wake held on the host callback thread")
+      }) { done(($0, $1)) }
+    }
+    guard let native = opened.0, opened.1 == nil, let number = UInt64(native.sessionId) else {
+      fatalError("native session refused: \(String(describing: opened.1))")
+    }
+    let id = native.sessionId
+    check(id != moduleId, "two owners shared a session")
+    func assertDenied(_ request: (@escaping (String?, String?) -> Void) -> Void) {
+      let response: (String?, String?) = waitFor("foreign session") { done in request { done(($0, $1)) } }
+      check(response.0 == nil && json(response.1 ?? "{}")["code"] as? String == "ownership.denied",
+            "foreign module reached native session")
+    }
+    assertDenied { lifecycle.invoke(sessionId: id, ownerToken: module, op: "session.dispose", argsJson: "{}", completion: $0) }
+    assertDenied { lifecycle.invoke(sessionId: id, ownerToken: module, op: "op.cancel", argsJson: "{}", completion: $0) }
+    assertDenied { lifecycle.drain(sessionId: id, ownerToken: module, maxItems: 16, maxBytes: 4096, completion: $0) }
+    let deniedClose: String? = waitFor("foreign close") { lifecycle.closeSession(id, ownerToken: module, completion: $0) }
+    check(json(deniedClose ?? "{}")["code"] as? String == "ownership.denied", "module closed a native lease")
+    lifecycle.closeSessions(ownedBy: module)
+    check(gate.attempts(moduleId) == 1 && gate.attempts(id) == 0, "invalidation crossed owner boundaries")
+    let returned = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      lifecycle.wake(sessionId: number)
+      returned.signal()
+    }
+    check(wake.wait(timeout: .now() + timeout) == .success, "invalidation detached native wake routing")
+    check(returned.wait(timeout: .now() + timeout) == .success, "slow native wake blocked the host")
+    for _ in 0..<64 { lifecycle.wake(sessionId: number) }
+    releaseWake.signal()
+    check(wake.wait(timeout: .now() + timeout) == .success, "wake during a slow consumer was lost")
+    releaseWake.signal()
+    let state: (String?, String?) = waitFor("native state") { done in
+      native.invoke(op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
+    }
+    check(state.1 == nil && json(state.0 ?? "{}")["ok"] as? Bool == true, "native control lost after module reload")
+    let drained: (String?, String?) = waitFor("native drain") { done in
+      native.drain(maxItems: 16, maxBytes: 4096) { done(($0, $1)) }
+    }
+    check(drained.1 == nil && json(drained.0 ?? "{}")["records"] is [Any], "native drain failed after module reload")
+
+    let capabilities = #"{"version":1,"action":"capabilities"}"#
+    let entered = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    native.nativeConsumer(requestJson: capabilities) { envelope, failure in
+      let details = json(envelope ?? "{}")["value"] as? [String: Any]
+      check(failure == nil && details?["ordered"] as? Bool == true &&
+            details?["acknowledgement"] as? [String] == ["delivered", "durable"],
+            "bound Apple radio did not negotiate native delivery")
+      entered.signal()
+      check(resume.wait(timeout: .now() + timeout) == .success, "native reply was never resumed")
+    }
+    check(entered.wait(timeout: .now() + timeout) == .success, "native consumer did not reply")
+    // Admit the second request and close together, before allowing the
+    // first callback to finish. Even an immediate Rust reply is still owed.
+    let delivered = DispatchSemaphore(value: 0)
+    let pending: String? = waitFor("native close with replies pending") { done in
+      native.nativeConsumer(requestJson: capabilities) { envelope, failure in
+        check(failure == nil && json(envelope ?? "{}")["ok"] as? Bool == true, "close dropped a pending reply")
+        delivered.signal()
+      }
+      native.close(completion: done)
+      check(gate.attempts(id) == 0, "close overtook a stalled native consumer reply")
+      resume.signal()
+    }
+    check(json(pending ?? "{}")["code"] as? String == "lifecycle.invalid-state" && gate.attempts(id) == 0,
+          "dispose reached Rust with a reply outstanding")
+    check(delivered.wait(timeout: .now() + timeout) == .success, "pending native reply never arrived")
+    gate.failOnce(id)
+    let refused: String? = waitFor("refused native close") { native.close(completion: $0) }
+    check(json(refused ?? "{}")["code"] as? String == "platform.failure", "native close hid failure")
+    for op in ["session.dispose", "session.continuation-dispose"] {
+      let bypass: (String?, String?) = waitFor("raw disposal") { done in
+        native.invoke(op: op, argsJson: "{}") { done(($0, $1)) }
+      }
+      check(bypass.0 == nil && json(bypass.1 ?? "{}")["code"] as? String == "lifecycle.invalid-state",
+            "raw session disposal bypassed the native owner")
+    }
+    let closed: String? = waitFor("reentrant native retry close") { done in
+      native.nativeConsumer(requestJson: capabilities) { envelope, failure in
+        check(failure == nil && json(envelope ?? "{}")["ok"] as? Bool == true,
+              "close refusal stranded the native consumer")
+        native.close(completion: done)
+      }
+    }
+    let replay: String? = waitFor("native replay close") { native.close(completion: $0) }
+    check(closed == nil && replay == nil && gate.attempts(id) == 2, "lost close acknowledgement duplicated disposal")
+    let postClose: (String?, String?) = waitFor("native after close") { done in
+      native.nativeConsumer(requestJson: capabilities) { done(($0, $1)) }
+    }
+    check(postClose.0 == nil && json(postClose.1 ?? "{}")["code"] as? String == "lifecycle.destroyed",
+          "released native consumer remained callable")
+  }
+
   func lifecycleCleanupChecks() {
     let gate = DisposalGate()
     let lifecycle = UnifiedBleRustCoreSessions(
@@ -4303,11 +4423,11 @@ final class Harness {
       check(result.1 == nil, "lifecycle open failed: \(String(describing: result.1))")
       return String((json(result.0!)["sessionId"] as! NSNumber).uint64Value)
     }
-    func waitUntilClosed(_ wrapper: UnifiedBleRustCoreSessions, _ id: String) {
+    func waitUntilClosed(_ wrapper: UnifiedBleRustCoreSessions, _ id: String, _ owner: NSObject) {
       let deadline = Date().addingTimeInterval(10)
       while Date() < deadline {
         let result: (String?, String?) = waitFor("closed session probe") { done in
-          wrapper.invoke(sessionId: id, op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
+          wrapper.invoke(sessionId: id, ownerToken: owner, op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
         }
         if json(result.1 ?? "{}")["code"] as? String == "lifecycle.destroyed" { return }
         Thread.sleep(forTimeInterval: 0.01)
@@ -4333,13 +4453,13 @@ final class Harness {
     gate.failOnce(first)
     lifecycle.closeSessions(ownedBy: ownerA)
     check(gate.waitForAttempts(first, 2), "failed module cleanup was not retried without another module event")
-    waitUntilClosed(lifecycle, first)
+    waitUntilClosed(lifecycle, first, ownerA)
     waitForHints(1)
     let other: (String?, String?) = waitFor("unrelated owner") { done in
-      lifecycle.invoke(sessionId: unaffected, op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
+      lifecycle.invoke(sessionId: unaffected, ownerToken: ownerB, op: "adapter.state", argsJson: "{}") { done(($0, $1)) }
     }
     check(json(other.0 ?? "{}")["ok"] as? Bool == true, "another module's session was disposed")
-    let otherClose: String? = waitFor("unrelated close") { done in lifecycle.closeSession(unaffected) { done($0) } }
+    let otherClose: String? = waitFor("unrelated close") { done in lifecycle.closeSession(unaffected, ownerToken: ownerB) { done($0) } }
     check(otherClose == nil, "unrelated close failed")
     check(hintCount() == 2, "explicit successful close must emit a recovery hint")
 
@@ -4348,7 +4468,7 @@ final class Harness {
     gate.holdOnce(racing)
     let explicitDone = DispatchSemaphore(value: 0)
     var explicitFailure: String?
-    lifecycle.closeSession(racing) { failure in explicitFailure = failure; explicitDone.signal() }
+    lifecycle.closeSession(racing, ownerToken: ownerC) { failure in explicitFailure = failure; explicitDone.signal() }
     lifecycle.closeSessions(ownedBy: ownerC)
     check(gate.attempts(racing) == 1, "explicit close and invalidation overlapped native disposal")
     check(hintCount() == 2, "pending disposal emitted a false recovery hint")
@@ -4356,7 +4476,7 @@ final class Harness {
     check(explicitDone.wait(timeout: .now() + timeout) == .success, "explicit close did not settle")
     check(json(explicitFailure ?? "{}") ["code"] as? String == "platform.failure", "injected disposal failure was not returned: \(String(describing: explicitFailure))")
     check(gate.waitForAttempts(racing, 2), "racing failed disposal was not retried")
-    waitUntilClosed(lifecycle, racing)
+    waitUntilClosed(lifecycle, racing, ownerC)
     waitForHints(3)
     gate.repeatHeldFailure(racing)
     Thread.sleep(forTimeInterval: 0.05)
@@ -4364,7 +4484,7 @@ final class Harness {
     lifecycle.removeRecoveryObserver(observerOwner)
     let detachedOwner = NSObject()
     let detached = open(detachedOwner)
-    let detachedClose: String? = waitFor("detached observer close") { done in lifecycle.closeSession(detached) { done($0) } }
+    let detachedClose: String? = waitFor("detached observer close") { done in lifecycle.closeSession(detached, ownerToken: detachedOwner) { done($0) } }
     check(detachedClose == nil && hintCount() == 3, "detached observer received a recovery hint")
 
     let admissionEntered = DispatchSemaphore(value: 0)
@@ -4405,7 +4525,7 @@ final class Harness {
     admittedIdLock.unlock()
     check(lateId != nil, "native admission did not create a session")
     check(gate.waitForAttempts(lateId!, 1), "late native session was not handed to process cleanup")
-    waitUntilClosed(admission, lateId!)
+    waitUntilClosed(admission, lateId!, admissionOwner)
     waitForHints(4)
     admission.removeRecoveryObserver(observerOwner)
   }

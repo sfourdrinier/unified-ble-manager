@@ -649,6 +649,10 @@ public final class MobileCoreBridge {
     public static native String nativeShutdownHostForBinding(long binding);
     public static native long nativeFindRetainedBinding(RadioHost radio);
     public static native String nativeOpenSessionForBinding(long binding, String owner, String expectedWireRevision, String backgroundScope);
+    /** Application-owned session. Its own background leases end with session.dispose. */
+    public static native String nativeOpenConsumerSessionForBinding(long binding, String owner, String expectedWireRevision);
+    /** Trusted native session control, distinct from the React Native operation table. */
+    public static native void nativeConsumerForBinding(long binding, long session, String requestJson, InvokeCallback callback);
     public static native void nativeInvokeForBinding(long binding, long session, String op, String args, InvokeCallback callback);
     public static native String nativeDrainForBinding(long binding, long session, int maxItems, int maxBytes);
     public static native String nativeReleaseBackgroundScopeForBinding(long binding, String scope);

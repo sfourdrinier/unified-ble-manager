@@ -1690,6 +1690,8 @@ public protocol MobileCoreSessionProtocol: AnyObject, Sendable {
 
     func invoke(op: String, argsJson: String, completion: MobileInvokeCompletion)
 
+    func nativeConsumer(requestJson: String, completion: MobileInvokeCompletion)
+
     func negotiateScanEndVersion(offeredJson: String) throws  -> String
 
     func negotiateScanEndVersionQualified(offeredJson: String) throws  -> String
@@ -1784,6 +1786,16 @@ open func invoke(op: String, argsJson: String, completion: MobileInvokeCompletio
             self.uniffiCloneHandle(),
         FfiConverterString.lower(op),
         FfiConverterString.lower(argsJson),
+        FfiConverterCallbackInterfaceMobileInvokeCompletion_lower(completion),uniffiCallStatus
+    )
+}
+}
+
+open func nativeConsumer(requestJson: String, completion: MobileInvokeCompletion)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ubm5_uniffi_echo_fn_method_mobilecoresession_native_consumer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(requestJson),
         FfiConverterCallbackInterfaceMobileInvokeCompletion_lower(completion),uniffiCallStatus
     )
 }
@@ -10290,6 +10302,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_invoke() != 36422) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_native_consumer() != 44471) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ubm5_uniffi_echo_checksum_method_mobilecoresession_negotiate_scan_end_version() != 27757) {

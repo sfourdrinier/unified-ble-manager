@@ -108,7 +108,20 @@ pub struct OrderedRecordingDeclaration {
     reason = "The persisted recording error retains source and storage cleanup evidence; boxing would change these established validation results."
 )]
 impl OrderedRecordingDeclaration {
-    fn validate(&self) -> Result<(), RecordingError> {
+    pub(crate) fn claims(&self, collection: u64) -> Vec<OrderedClaimRequest> {
+        self.members
+            .iter()
+            .map(|member| OrderedClaimRequest {
+                member_id: member.member_id,
+                selector: member.selector.clone(),
+                consumer: format!("ordered-{}-{}", collection, member.member_id),
+                delivery: member.delivery,
+                preference: member.preference,
+            })
+            .collect()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), RecordingError> {
         let mut ids = std::collections::HashSet::new();
         let mut public_ids = std::collections::HashSet::new();
         if self.peer_id.is_empty()
@@ -460,17 +473,7 @@ impl<B: RadioBoundary> OrderedRecording<B> {
             .declaration
             .clone()
             .ok_or(RecordingError::InvalidIdentity)?;
-        let requests = declaration
-            .members
-            .iter()
-            .map(|member| OrderedClaimRequest {
-                member_id: member.member_id,
-                selector: member.selector.clone(),
-                consumer: format!("ordered-{}-{}", self.collection, member.member_id),
-                delivery: member.delivery,
-                preference: member.preference,
-            })
-            .collect();
+        let requests = declaration.claims(self.collection);
         Ok(RecordingOpen {
             connection_generation: declaration.connection_generation,
             database_generation: declaration.database_generation,

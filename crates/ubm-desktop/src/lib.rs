@@ -32,6 +32,7 @@ pub mod delivery;
 pub mod errors;
 mod fake_ordered_source;
 mod gatt_admission;
+pub mod native_consumer;
 pub mod ordered_recording;
 pub mod scan_failure_recovery;
 pub mod terminal_evidence_ledger;

@@ -414,3 +414,19 @@ durable terminal-evidence recovery. A peer whose offered
 range has no overlap is refused at negotiation before radio ownership is
 admitted. Selecting a lower compatible version does not authorize a
 higher-version route.
+
+## Native notification consumers
+
+Use `BtleplugDispatcher::native_consumer_supported` from the Rust host.
+Get the dispatcher's `native_connection(peer)` for a known peer, then
+`connect` and `discover` on that handle. Supply the returned generations and
+characteristic paths to `reserve` with an `OrderedRecordingDeclaration` and
+`BatchLimits`. The returned `NativeSubscription` implements the
+[shared contract](UNIFIED_SEMANTICS.md#trusted-native-notification-consumers).
+Keep the collection ID to recover the handle via `consumer(id)`.
+
+Call `open`, then `prepare` and `acknowledge` from a native worker. Reads and
+writes use the same connection scope. Retry `stop` while draining pending
+batches until `OrderedCleanupOutcome::Released`, including after a failed
+open. Finally `close` the connection. The dispatcher retains this ownership
+across webview reloads. No renderer command exposes native handles.

@@ -4772,6 +4772,10 @@ impl RadioBoundary for BtleplugRadio {
         async move { result }
     }
 
+    fn native_consumer_supported(&self) -> bool {
+        true
+    }
+
     async fn prepare_ordered_source(
         &self,
         request: crate::boundary::OrderedSourceRequest,

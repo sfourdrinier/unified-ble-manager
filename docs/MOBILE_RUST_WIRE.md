@@ -1465,3 +1465,78 @@ selected version of at least 9; a lower selected version is refused before an
 ordered source opens. Historical recording rows without these fields remain
 readable and retain their original bytes. Native artifact rebuilds and the
 cross-host runtime qualification remain separate release steps.
+
+## Native consumer control v1
+
+This separate trusted session method is absent from the React Native
+operation table. Use an [application-owned session](BACKGROUND.md#application-owned-native-sessions)
+and the usual success/error envelopes. Send
+`{"version":1,"action":"capabilities"}` to check `ordered` before admission.
+Connect and discover using the same session. Substitute actual peer, connection
+and database identities in this example.
+
+```json
+{
+  "version": 1,
+  "action": "reserve",
+  "key": "1",
+  "maxItems": 32,
+  "maxBytes": 16384,
+  "maxAgeMs": 100,
+  "declaration": {
+    "kind": "ordered-recording",
+    "version": 1,
+    "peerId": "device",
+    "connectionGeneration": "1",
+    "databaseGeneration": "1",
+    "maxItems": 256,
+    "maxBytes": 65536,
+    "maxControls": 16,
+    "members": [
+      {
+        "memberId": "0",
+        "publicMemberId": "measurement",
+        "delivery": null,
+        "preference": null,
+        "selector": {
+          "serviceUuid": "180D",
+          "serviceOccurrence": "0",
+          "characteristicUuid": "2A37",
+          "characteristicOccurrence": "0"
+        }
+      }
+    ]
+  }
+}
+```
+
+Use strictly increasing positive decimal keys within a session. Reserve
+returns `collectionId`. Repeat the identical request to recover a lost reply.
+The declaration sizes the queues. Outer limits size the prepared batch,
+with bytes measured before JSON encoding. Choose realistic limits for the
+native reader. Each subsequent request includes version, key and action.
+
+- `open` accepts optional `budgetMs`. Keep the owner through failed opens.
+- `prepare` waits up to the batch age. Issue one at a time. A null result
+  means no batch is ready. Otherwise retain `batchId`, `payloadBytes`,
+  `gapBefore` (decimal counts of values, bytes and controls) and `deliveries`
+  in order. Each delivery contains `deliveryId` and an ordered revision 2
+  `record`, including the original native receipt when available. The private
+  mobile transport uses padded `bytesB64` for the value payload.
+  If the success envelope exceeds 1 MiB, the response contains `batchId`,
+  `offset`, `totalBytes` and `chunkB64`. Repeat `prepare` with that batch ID
+  and the next decoded byte offset. Concatenate the decoded slices before
+  parsing the UTF-8 success envelope. Only acknowledge the full batch.
+- `ack` takes the exact decimal `batchId` and `progress` of `delivered` or
+  `durable`. Retry the same acknowledgement on a lost reply.
+- `status` reports source generation, accepted, delivered, durable, dropped
+  values, bytes and controls, tail uncertainty, terminal, stopping and released.
+  The [counter definitions](UNIFIED_SEMANTICS.md#trusted-native-notification-consumers)
+  distinguish transfer from a host-confirmed storage barrier.
+- If source admission reports `gatt.ordered.ingress.record-too-large`,
+  `increase-capacity` with a larger `maxBytes` retries the retained source
+  record. This grows ingress only. The transfer queue and batch limits stay
+  fixed. An unrepresentable record still requires explicit error handling.
+- `stop` accepts optional `budgetMs`. Continue preparing and acknowledging
+  on `pending-drain`. Allow physical cleanup to settle on `pending-source`.
+  Retry until `released`, then `forget` the key before closing the session.

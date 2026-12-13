@@ -1,3 +1,4 @@
+// native/tauri/src/btleplug_dispatcher.rs
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     future::Future,
@@ -80,6 +81,8 @@ mod acquired_gatt;
 mod connection_parameters;
 #[path = "connection_phy.rs"]
 mod connection_phy;
+#[path = "native_consumer.rs"]
+pub mod native_consumer;
 #[path = "ordered_delivery.rs"]
 mod ordered_delivery;
 #[path = "ordered_groups.rs"]
@@ -312,7 +315,7 @@ pub struct BtleplugDispatcher {
     started_at: Arc<Instant>,
     revoked_callers: Arc<SyncMutex<HashMap<String, u64>>>,
     authority: Arc<Mutex<AuthoritySlot>>,
-    authority_shutdown_admission: Arc<Mutex<()>>,
+    authority_shutdown_admission: Arc<Mutex<native_consumer::Owners>>,
     lifecycle_pump: Arc<SyncMutex<Option<TauriJoinHandle<()>>>>,
     continuation: Arc<Mutex<Option<ubm_desktop::continuation_adapter::DesktopContinuation>>>,
     recordings: Arc<ubm_desktop::continuation_journal::JournalRegistry>,
@@ -1306,7 +1309,7 @@ impl BtleplugDispatcher {
             started_at: Arc::new(Instant::now()),
             revoked_callers: Arc::new(SyncMutex::new(HashMap::new())),
             authority: Arc::new(Mutex::new(slot)),
-            authority_shutdown_admission: Arc::new(Mutex::new(())),
+            authority_shutdown_admission: Arc::default(),
             lifecycle_pump: Arc::new(SyncMutex::new(None)),
             continuation: Arc::new(Mutex::new(None)),
             recordings,
@@ -3702,13 +3705,24 @@ impl BtleplugDispatcher {
         .await
     }
 
-    /// Shut the admitted authority down and refuse further BLE work loudly.
+    /// Close trusted native connections first. While any remain, shutdown
+    /// reports the outstanding scopes and leaves their authority usable for
+    /// drain and retry. Once admitted, shutdown refuses further BLE work.
     /// Orphaned core resources get a release first; failures are reported
     /// and keep the closed authority owned for the next shutdown retry.
     /// Cancellation also leaves that ownership in the slot. Production never calls it (the
     /// process-lifetime central outlives every caller).
     pub async fn authority_shutdown(&self) -> AuthorityShutdown {
-        let _shutdown = self.authority_shutdown_admission.lock().await;
+        let mut owners = self.authority_shutdown_admission.lock().await;
+        let active = native_consumer::active(&mut owners);
+        if active != 0 {
+            return AuthorityShutdown {
+                core: None,
+                orphan_failures: vec![format!(
+                    "tauri.shutdown: {active} native connection scopes require explicit close"
+                )],
+            };
+        }
         let authority = {
             let mut slot = self.authority.lock().await;
             match &*slot {

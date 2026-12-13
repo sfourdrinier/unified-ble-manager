@@ -12,14 +12,15 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Everything the `UnifiedBleRustCore` TurboModule does, without React
- * Native types (JVM-tested). One instance per React context: it owns the
- * sessions that context opened, routes their wakes to [emitWake], and
+ * Native types (JVM-tested). A dedicated instance can also own a single
+ * application-native session. Each React context owns only the
+ * sessions it opened, routes their wakes to [emitWake], and
  * disposes them when the context is invalidated. Arguments and results
  * cross verbatim — this class never parses an operation's arguments.
  *
- * Foreground-service leases belong to this module instance, not to one
+ * React foreground-service leases belong to this module instance, not to one
  * manager (legacy held them on the native module until `invalidate()`):
- * every session opens in this instance's background scope, so destroying
+ * each React session opens in this instance's background scope, so destroying
  * and recreating a manager keeps the service, and [invalidate] ends it.
  *
  * Every call runs on [executor]; nothing blocks the module thread.
@@ -44,7 +45,9 @@ class RustCoreSessions(
   }
 
   private val owned = ConcurrentHashMap.newKeySet<Long>()
-  private val backgroundScope = "rn-module:" + ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+  private val backgroundScope by lazy {
+    "rn-module:" + ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+  }
   private val released = ConcurrentHashMap.newKeySet<Long>()
   private val disposing = ConcurrentHashMap.newKeySet<Long>()
   private val invalidated = AtomicBoolean(false)
@@ -52,20 +55,49 @@ class RustCoreSessions(
   @Volatile private var backgroundScopeUsed = false
 
   fun openSession(owner: String, expectedWireRevision: String, reply: Reply) = perform(reply, "session.open") {
+    admit(owner, expectedWireRevision, native = false) { _, record -> reply.resolve(record) }
+  }
+
+  internal fun openNativeSession(
+    owner: String,
+    expectedWireRevision: String,
+    queue: NativeSessionQueue,
+    onWake: () -> Unit,
+    completion: (Result<NativeSessionOwner>) -> Unit
+  ) = perform("session.open-native", { error -> queue.dispatch { completion(Result.failure(error)) } }) {
+    admit(owner, expectedWireRevision, native = true) { id, record ->
+      val session = NativeSessionOwner(this, queue, id.toString(), record)
+      host.route(id) { queue.wake { if (owned.contains(id)) onWake() } }
+      queue.dispatch { completion(Result.success(session)) }
+    }
+  }
+
+  private fun admit(owner: String, expectedWireRevision: String, native: Boolean, accepted: (Long, String) -> Unit) {
     synchronized(admissionLock) {
       rejectIfInvalidated("session.open")
       host.ensureInstalled()
       // A presence wake with no live session persisted its peers; surface them
       // through the same restored records and events as a live ingest.
       host.drainPresenceAppearances()
-      backgroundScopeUsed = true
-      val record = core.openSession(owner, expectedWireRevision, backgroundScope)
+      val record = if (native) {
+        core.openNativeSession(owner, expectedWireRevision)
+      } else {
+        backgroundScopeUsed = true
+        core.openSession(owner, expectedWireRevision, backgroundScope)
+      }
       val admission = RustCoreJson.parse(record) as? Map<*, *>
       val sessionId = (admission?.get("sessionId") as? Long)
         ?: throw RustCoreRejection("protocol.malformed", "core", "session.open", "admission record has no numeric sessionId")
       owned.add(sessionId)
-      host.route(sessionId) { id -> emitWake(id.toString()) }
-      reply.resolve(record)
+      if (!native) host.route(sessionId) { id -> emitWake(id.toString()) }
+      accepted(sessionId, record)
+    }
+  }
+
+  internal fun nativeConsumer(sessionIdText: String, requestJson: String, reply: Reply) = perform(reply, "session.native-consumer") {
+    synchronized(admissionLock) {
+      val id = ownedRecordingSession(sessionIdText, "session.native-consumer")
+      core.nativeConsumer(id, requestJson, MobileCoreBridge.InvokeCallback { envelope -> reply.resolve(envelope) })
     }
   }
 
@@ -469,23 +501,25 @@ class RustCoreSessions(
     }
   }
 
-  private fun perform(reply: Reply, operation: String, body: () -> Unit) {
+  private fun perform(reply: Reply, operation: String, body: () -> Unit) = perform(operation, reply::reject, body)
+
+  private fun perform(operation: String, reject: (RustCoreRejection) -> Unit, body: () -> Unit) {
     val task = Runnable {
       try {
         rejectIfInvalidated(operation)
         body()
       } catch (rejection: RustCoreRejection) {
-        reply.reject(rejection)
+        reject(rejection)
       } catch (error: RuntimeException) {
-        reply.reject(nativeRejection(error, operation))
+        reject(nativeRejection(error, operation))
       } catch (error: LinkageError) {
-        reply.reject(RustCoreRejection.platform(operation, error))
+        reject(RustCoreRejection.platform(operation, error))
       }
     }
     try {
       executor.execute(task)
     } catch (error: RuntimeException) {
-      reply.reject(RustCoreRejection.platform(operation, error))
+      reject(RustCoreRejection.platform(operation, error))
     }
   }
 
