@@ -1,3 +1,4 @@
+// crates/ubm-mobile/tests/scan_lifetime.rs
 //! Native membership lifetime must not depend on a JavaScript timer or drain.
 mod common;
 
@@ -358,13 +359,13 @@ async fn scan_failure_retries_the_retained_physical_stop_until_it_succeeds() {
     assert_eq!(parse(&host.shutdown().await)["state"], "released");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn start_finishing_after_lifetime_is_compensated_before_publication() {
     let radio = Scripted::new(Box::new(move |request| {
         if matches!(request, RadioRequest::StartScan { .. }) {
             // The platform answers inside submit only after the original
             // lifetime; a larger admission budget cannot renew that clock.
-            std::thread::sleep(Duration::from_millis(60));
+            expire_scan_during_submit();
         }
         polar_responder(request)
     }));
@@ -375,7 +376,7 @@ async fn start_finishing_after_lifetime_is_compensated_before_publication() {
         "scan.start",
         &json!({
             "serviceUuids":["180d"], "duplicatePolicy":"all", "operationId":"late",
-            "lifetimeMs":20, "budgetMs":1000
+            "lifetimeMs":SCAN_EXPIRY_MS, "budgetMs":1000
         })
         .to_string(),
     )

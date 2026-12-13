@@ -1,3 +1,4 @@
+// crates/ubm-mobile/tests/r03_scan_matrix.rs
 //! R03: rejected-but-acquired scans retain cleanup authority across every
 //! membership count and post-start cancellation/deadline outcome.
 
@@ -78,9 +79,7 @@ async fn case(members: usize, interruption: Interruption, compensation: Compensa
                 if matches!(interruption, Interruption::Cancel) {
                     return Reply::Hold;
                 }
-                // submit is synchronous: completion reaches the host after
-                // the caller's deadline has passed.
-                std::thread::sleep(Duration::from_millis(80));
+                expire_scan_during_submit();
             }
             Reply::Now(RadioCompletion::Unit)
         }
@@ -117,7 +116,7 @@ async fn case(members: usize, interruption: Interruption, compensation: Compensa
         "{label}"
     );
     let joiner = host.open_session("joining").unwrap();
-    let start_args = json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "joining", "budgetMs": 20}).to_string();
+    let start_args = json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "joining", "budgetMs": SCAN_EXPIRY_MS}).to_string();
     let result = match interruption {
         Interruption::Deadline => call(&joiner, "scan.start", &start_args).await,
         Interruption::Cancel => {
@@ -203,6 +202,11 @@ async fn case(members: usize, interruption: Interruption, compensation: Compensa
         return;
     }
 
+    assert_eq!(
+        radio.count(RequestKind::StartScan),
+        late_start_index as usize + 1,
+        "{label}: the joining scan must reach the radio"
+    );
     let compensation_stops = compensation_stop_index as usize;
     assert_eq!(
         radio.count(RequestKind::StopScan),
@@ -286,9 +290,9 @@ async fn case(members: usize, interruption: Interruption, compensation: Compensa
     replacement_scan_works(&host, &label).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 24)]
+#[tokio::test(start_paused = true)]
 async fn rejected_scan_compensation_matrix() {
-    let mut cases = tokio::task::JoinSet::new();
+    // Cases share this runtime clock. Advance only one scan at a time.
     for members in [0, 1, 2] {
         for interruption in [Interruption::Cancel, Interruption::Deadline] {
             for compensation in [
@@ -296,12 +300,9 @@ async fn rejected_scan_compensation_matrix() {
                 Compensation::Refused,
                 Compensation::Timeout,
             ] {
-                cases.spawn(case(members, interruption, compensation));
+                case(members, interruption, compensation).await;
             }
         }
-    }
-    while let Some(result) = cases.join_next().await {
-        result.expect("R03 case completed without panic");
     }
 }
 
@@ -569,7 +570,7 @@ async fn cancelling_replacement_while_old_scan_cleanup_is_held_settles_before_cl
     ok(&stop.await.unwrap());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn failed_cleanup_only_admission_retains_the_old_generation_for_retry() {
     let starts = Arc::new(AtomicU64::new(0));
     let stops = Arc::new(AtomicU64::new(0));
@@ -578,7 +579,7 @@ async fn failed_cleanup_only_admission_retains_the_old_generation_for_retry() {
     let radio = Scripted::new(Box::new(move |request| match request {
         RadioRequest::StartScan { .. } => {
             if observed_starts.fetch_add(1, Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(80));
+                expire_scan_during_submit();
             }
             Reply::Now(RadioCompletion::Unit)
         }
@@ -599,7 +600,7 @@ async fn failed_cleanup_only_admission_retains_the_old_generation_for_retry() {
     let (error, _) = failure(&call(
         &first,
         "scan.start",
-        &json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "first", "budgetMs": 20})
+        &json!({"serviceUuids": [], "duplicatePolicy": "all", "operationId": "first", "budgetMs": SCAN_EXPIRY_MS})
             .to_string(),
     )
     .await);
