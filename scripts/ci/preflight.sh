@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the Linux CI jobs against a CLEAN checkout, outside the working tree,
+# scripts/ci/preflight.sh
+# Run host-compatible CI checks against a clean checkout outside the working tree,
 # in parallel, with shared caches. A pre-push filter, not a CI replacement.
 #
 #   scripts/ci/preflight.sh                 # HEAD
@@ -23,7 +24,7 @@
 #   - the `apple` job entirely
 #   - CoreBluetooth and WinRT native boundaries (OS-gated)
 #   - the Node version matrix (CI pins 22 and 24; this uses your local Node)
-#   - the runner OS: hosted `ubuntu-latest` is 24.04, this box is newer
+#   - BlueZ private buses and the system probe require Linux
 # Treat green here as "worth pushing", never as "CI will pass".
 
 set -uo pipefail
@@ -40,11 +41,19 @@ for arg in "$@"; do
     --serial) SERIAL=1 ;;
     --fast) FAST=1 ;;
     --keep) KEEP=1 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '3,/^$/p' "$0"; exit 0 ;;
     -*) echo "unknown flag: $arg" >&2; exit 2 ;;
     *) REF="$arg" ;;
   esac
 done
+
+# Match the hosted Linux gate. A D-Bus binary on macOS does not make
+# the Linux-only Rust targets or the BlueZ daemon extension available.
+HOST_OS="$(uname -s)" || exit 1
+if [ "$HOST_OS" = Linux ] && ! command -v dbus-run-session >/dev/null; then
+  echo "Linux preflight requires dbus-run-session. Install the BlueZ dependencies before running preflight." >&2
+  exit 1
+fi
 
 cd "$REPO" || exit 1
 SHA="$(git rev-parse --short "$REF" 2>/dev/null)" || { echo "unknown ref: $REF" >&2; exit 2; }
@@ -125,7 +134,9 @@ run_package() {
   pnpm native:status --only android
   pnpm test:plugin
   pnpm test:native-protocol
-  bash scripts/ci/test-bluez-private-bus.sh
+  if [ "$HOST_OS" = Linux ]; then
+    bash scripts/ci/test-bluez-private-bus.sh
+  fi
   pnpm lint
   pnpm prepack
   pnpm typecheck:references
@@ -136,7 +147,9 @@ run_package() {
   pnpm release:artifacts:check
   node example-electron/smoke.js
   node scripts/ci/check-host-exports.js
-  node scripts/ci/bluez-soft-probe.js
+  if [ "$HOST_OS" = Linux ]; then
+    node scripts/ci/bluez-soft-probe.js
+  fi
   node scripts/ci/pack-install-smoke.js
   node scripts/ci/packed-host-consumer-check.js
   node scripts/ci/tauri-packed-consumer-check.js
@@ -226,6 +239,9 @@ report() {
 echo
 printf '\033[1m── summary ──\033[0m\n'
 report package "$pkg_status" "$pkg_elapsed" "$CACHE/package.log"
+if [ "$HOST_OS" != Linux ]; then
+  echo "  – BlueZ private buses and system probe skipped on $HOST_OS (Linux only)"
+fi
 report tauri-plugin "$tau_status" "$tau_elapsed" "$CACHE/tauri.log"
 case "$and_status" in
   -1) printf '\033[33m  – %-16s skipped (--fast; includes Expo reference typecheck)\033[0m\n' "android" ;;
