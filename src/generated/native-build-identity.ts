@@ -25,8 +25,8 @@ export const EXPECTED_NATIVE_BUILD_IDENTITY: ExpectedNativeBuildIdentity = Objec
   contractRevision: 'C-UBM.0.1.2-DRAFT',
   bindings: Object.freeze({
     napi: Object.freeze({
-      sourceDigest: '575033d96193291a327b34e461f324ba145d970513b543149e6c0177832665c8',
-      bindingSchema: 'd214dcb3553ff360832a846422bc81536f6f75df0e7ae7b250c4c611fbe08f43',
+      sourceDigest: 'f6db54984f034568baaa3f8afb1d801fa8fb8afb8db3807f291832d2ab60da35',
+      bindingSchema: '994825b82feb81f56f211729caa88a274a30ae1a9a4e1b75bab37a259de6d15e',
       targets: Object.freeze([
         'aarch64-apple-darwin',
         'aarch64-pc-windows-msvc',

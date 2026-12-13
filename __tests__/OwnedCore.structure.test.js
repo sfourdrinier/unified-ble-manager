@@ -144,6 +144,8 @@ describe('Unified Android native protocol structure', () => {
       'rustcore/AndroidOwnerQuiescenceCoordinator.kt',
       'rustcore/AndroidRadioPort.kt',
       'rustcore/MobileCorePort.kt',
+      // Application sessions reuse RustCoreProcessHost across RN module replacement.
+      'rustcore/NativeSessionOwner.kt',
       'rustcore/OrderedGroupBridgeMapper.kt',
       'rustcore/OrderedGroupPort.kt',
       'rustcore/OwnedOrderedGroupPort.kt',
