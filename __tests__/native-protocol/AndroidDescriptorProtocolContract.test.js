@@ -15,10 +15,10 @@ describe('Android native protocol descriptor contract', () => {
     const records = new Map(schema.records.map(record => [record.name, record.fields.map(field => field[0])]))
     const androidBoundary = read('src/native-protocol/rn-android-boundary.ts')
     const androidDispatcher = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
     )
     const androidBinding = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
     )
 
     expect(schema.commandKinds).toEqual(expect.arrayContaining(['readDescriptor', 'writeDescriptor']))

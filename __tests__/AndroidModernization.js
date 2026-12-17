@@ -12,7 +12,7 @@ function read(relativePath) {
 describe('Android RN 0.86 unified protocol boundary', () => {
   test('keeps RustCore scan recovery bytes on a dedicated lifecycle-fenced JSI runtime', () => {
     const module = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/rustcore/UnifiedBleRustCoreModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/rustcore/UnifiedBleRustCoreModule.java'
     )
     const binding = read('android/src/main/jni/UnifiedBleProtocolJsiBinding.cpp')
 
@@ -55,7 +55,7 @@ describe('Android RN 0.86 unified protocol boundary', () => {
     expect(buildGradle).toContain('minSdk = getExtOrIntegerDefault("minSdkVersion")')
     expect(buildGradle).toContain('targetSdk = getExtOrIntegerDefault("targetSdkVersion")')
     expect(buildGradle).toContain('lint {')
-    expect(buildGradle).toContain('prefab = true')
+    expect(buildGradle).toContain('prefab = !standalone')
     expect(buildGradle).not.toContain('compileSdkVersion getExtOrIntegerDefault')
     expect(buildGradle).not.toContain('minSdkVersion getExtOrIntegerDefault')
     expect(buildGradle).not.toContain('targetSdkVersion getExtOrIntegerDefault')
@@ -64,12 +64,12 @@ describe('Android RN 0.86 unified protocol boundary', () => {
   })
 
   test('registers only the generated protocol, Expo runtime, and Rust core TurboModules', () => {
-    const packageJava = read('android/src/main/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
+    const packageJava = read('android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
     const controlJava = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     const rustCoreModule = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/rustcore/UnifiedBleRustCoreModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/rustcore/UnifiedBleRustCoreModule.java'
     )
     const codegenConfig = JSON.parse(read('package.json')).codegenConfig
 
@@ -134,7 +134,7 @@ describe('Android RN 0.86 unified protocol boundary', () => {
 
   test('implements the configured foreground service as an explicit ref-counted native lease', () => {
     const control = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     const driver = read(
       'android/src/main/java/com/sfourdrinier/unifiedblemanager/background/AndroidConnectedDeviceForegroundServiceDriver.java'

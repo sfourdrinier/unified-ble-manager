@@ -1,4 +1,4 @@
-// android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt
+// android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt
 
 package com.sfourdrinier.unifiedblemanager.protocol
 

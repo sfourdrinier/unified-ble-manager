@@ -1,4 +1,4 @@
-// android/src/main/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java
+// android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java
 
 package com.sfourdrinier.unifiedblemanager;
 

@@ -24,7 +24,7 @@ describe('Unified Android native protocol structure', () => {
     const dispatcher = fs.readFileSync(
       path.join(
         root,
-        'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+        'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
       ),
       'utf8'
     )
@@ -33,13 +33,24 @@ describe('Unified Android native protocol structure', () => {
       'utf8'
     )
     const buildGradle = fs.readFileSync(path.join(root, 'android/build.gradle'), 'utf8')
+    const reactHost = path.join(root, 'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager')
+    expect(javaAndKotlinFiles(reactHost).map(file => path.basename(file)).sort()).toEqual([
+      'BlePlxPackage.java',
+      'HostHeadlessContinuation.kt',
+      'ReactCompanionChooser.kt',
+      'UbmHeadlessContinuationService.kt',
+      'UnifiedBleExpoRuntimeModule.java',
+      'UnifiedBleProtocolAndroidDispatcher.kt',
+      'UnifiedBleProtocolControlModule.java',
+      'UnifiedBleProtocolJsiBinding.java',
+      'UnifiedBleRustCoreModule.java'
+    ])
 
     expect(javaAndKotlinFiles(androidRoot)).toEqual([
       // Shared typed metadata access keeps manifest values safe at every
       // Android bundle boundary; it is part of the current source graph.
       'AndroidBundleMetadata.java',
       'BlePlxForegroundService.java',
-      'BlePlxPackage.java',
       'background/AndroidConnectedDeviceForegroundServiceDriver.java',
       'background/BlePlxForegroundServiceRecoveryReceiver.java',
       'background/ConnectedDeviceForegroundServiceDriver.java',
@@ -52,7 +63,6 @@ describe('Unified Android native protocol structure', () => {
       // named device instead of accumulating a duplicate). Covered by
       // `CompanionAssociationsTest`. Boundary member by design.
       'companion/CompanionAssociations.java',
-      'expo/UnifiedBleExpoRuntimeModule.java',
       // Issue #212 contract update (justified): the `presence` package is
       // the Companion Device Manager presence endpoint (API 31+) that wakes
       // the process for armed associated peers — observer, wake
@@ -79,7 +89,6 @@ describe('Unified Android native protocol structure', () => {
       'presence/PresenceRestoredStore.kt',
       'presence/PresenceWakeCoordinator.kt',
       'presence/UbmCompanionPresenceService.kt',
-      'presence/UbmHeadlessContinuationService.kt',
       // R02 contract update (justified): `CoreCommandAuthority` is the
       // admission table the dispatcher consults before radio execution
       // (covered commands + scoped exceptions + core*-coded terminals),
@@ -96,9 +105,6 @@ describe('Unified Android native protocol structure', () => {
       'protocol/LegacyCompanionAssociationRequests.java',
       'protocol/ProtocolCommandDecoder.kt',
       'protocol/ProtocolWireEncoder.kt',
-      'protocol/UnifiedBleProtocolAndroidDispatcher.kt',
-      'protocol/UnifiedBleProtocolControlModule.java',
-      'protocol/UnifiedBleProtocolJsiBinding.java',
       'protocol/generated/NativeProtocolV2Schema.kt',
       // Runtime-gated public Android encryption/subrate API adapters.
       'radio/AndroidEncryptionApi.kt',
@@ -141,6 +147,8 @@ describe('Unified Android native protocol structure', () => {
       // RustRadioHostAdapterTest, RustCoreSessionsTest, RustCoreJsonTest and
       // OwnedRadioPortMappingTest. RustCoreAdapterStateReader and
       // RustCoreSessionRouter are legacy, kept until Phase 4 deletion.
+      'rustcore/AndroidCompanionChooser.kt',
+      'rustcore/AndroidCompanionHost.kt',
       'rustcore/AndroidOwnerQuiescenceCoordinator.kt',
       'rustcore/AndroidRadioPort.kt',
       'rustcore/MobileCorePort.kt',
@@ -151,7 +159,6 @@ describe('Unified Android native protocol structure', () => {
       'rustcore/OwnedOrderedGroupPort.kt',
       'rustcore/OwnedRadioPort.kt',
       'rustcore/PlatformServicePorts.kt',
-      'rustcore/ReactCompanionChooser.kt',
       'rustcore/RustCoreAdapterStateReader.java',
       'rustcore/RustCoreJson.kt',
       'rustcore/RustCorePlatformValues.kt',
@@ -159,8 +166,7 @@ describe('Unified Android native protocol structure', () => {
       'rustcore/RustCoreRejection.kt',
       'rustcore/RustCoreSessionRouter.java',
       'rustcore/RustCoreSessions.kt',
-      'rustcore/RustRadioHostAdapter.kt',
-      'rustcore/UnifiedBleRustCoreModule.java'
+      'rustcore/RustRadioHostAdapter.kt'
     ])
     expect(dispatcher).toContain('OwnedAndroidGattRadio')
     expect(dispatcher).not.toMatch(/com\.sfourdrinier\.unifiedblemanager\.(adapter|converter)|Base64|BlePlxModule/)

@@ -1,4 +1,4 @@
-// android/src/main/java/com/sfourdrinier/unifiedblemanager/rustcore/UnifiedBleRustCoreModule.java
+// android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/rustcore/UnifiedBleRustCoreModule.java
 
 package com.sfourdrinier.unifiedblemanager.rustcore;
 

@@ -40,7 +40,7 @@ test('maintained Android producers and shipping proof cover ARM32 without recomp
   }
   expect(
     read('android/build.gradle')
-      .match(/def ubmRustAbis = \[([^\]]+)\]/u)[1]
+      .match(/def ubmRustAbis = standalone \? \["arm64-v8a"\] : \[([^\]]+)\]/u)[1]
       .match(/"[^"]+"/gu)
       .map(value => JSON.parse(value))
   ).toEqual(abis)

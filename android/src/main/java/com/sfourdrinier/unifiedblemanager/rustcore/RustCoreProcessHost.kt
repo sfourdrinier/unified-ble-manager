@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class SelectedScanFailureRecoveryBinding(
   val generation: Long,
@@ -139,8 +140,7 @@ class RustCoreProcessHost(
   private val cleanupLock = Any()
   private val retainedCleanups = mutableMapOf<CleanupObligation, CleanupState>()
 
-  @Volatile
-  private var companionChooser: CompanionPort? = null
+  private val companionChooser = AtomicReference<CompanionPort?>()
 
   @Volatile
   private var installedAdapter: RustRadioHostAdapter? = null
@@ -578,16 +578,16 @@ class RustCoreProcessHost(
     }
   }
 
-  /** The chooser of the most recently attached React context (the one with a foreground Activity). */
+  /** The chooser of the most recently attached host with a foreground Activity. */
   fun attachCompanionChooser(chooser: CompanionPort) {
-    companionChooser = chooser
+    companionChooser.set(chooser)
   }
 
   fun detachCompanionChooser(chooser: CompanionPort) {
-    if (companionChooser === chooser) companionChooser = null
+    companionChooser.compareAndSet(chooser, null)
   }
 
-  fun companionChooser(): CompanionPort? = companionChooser
+  fun companionChooser(): CompanionPort? = companionChooser.get()
 
   fun foregroundContinuation(): PresenceForegroundContinuation = checkNotNull(presenceForeground) {
     "This process host has no connected-device foreground-service authority"

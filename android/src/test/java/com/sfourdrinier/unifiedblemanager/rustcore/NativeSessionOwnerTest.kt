@@ -219,4 +219,36 @@ class NativeSessionOwnerTest {
     queue.runAll()
     assertNull(close.single())
   }
+
+  @Test fun rustCloseStartsDisposalWithPendingRequestsAndStillDeliversTheirReplies() {
+    val fake = FakeCore()
+    val native = object : MobileCorePort by fake {
+      override fun openNativeSession(owner: String, expectedWireRevision: String) = """{"sessionId":8}"""
+    }
+    val host = RustCoreProcessHost(native, { unusedRadioHost() }, { _, task -> task.run() }) {}
+    val queue = QueuedExecutor()
+    lateinit var owner: NativeSessionOwner
+    host.openNativeSession("rust", "ubm-mobile-wire/3", queue, {}) { owner = it.getOrThrow() }
+    queue.runAll()
+
+    val operationReply = CapturedSessionReply()
+    owner.invoke("connection.connect", "{}", operationReply)
+    val closeReply = CapturedSessionReply()
+    owner.closeCancellingPending(closeReply)
+    queue.runAll()
+
+    assertEquals(listOf("connection.connect", "session.dispose"), fake.invokes.map { it.second })
+    assertTrue(operationReply.resolved.isEmpty())
+    val late = CapturedSessionReply()
+    owner.invoke("scan.start", "{}", late)
+    queue.runAll()
+    assertEquals("ownership.denied", late.rejection().code)
+
+    val cancelled = """{"ok":false,"error":{"code":"operation.cancelled"}}"""
+    fake.callbacks[0].onResult(cancelled)
+    fake.callbacks[1].onResult("""{"ok":true,"value":{"state":"released"}}""")
+    queue.runAll()
+    assertEquals(cancelled, operationReply.single())
+    assertNull(closeReply.single())
+  }
 }

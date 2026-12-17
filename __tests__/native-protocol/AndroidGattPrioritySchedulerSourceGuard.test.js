@@ -36,7 +36,7 @@ describe('Android GATT connection-priority scheduler boundary', () => {
 
   test('waits for the queued priority result before emitting the v2 accepted boolean', () => {
     const dispatcher = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
     )
     const priority = sliceFunction(dispatcher, 'private fun requestPriority(', 'private fun subscribe(')
 

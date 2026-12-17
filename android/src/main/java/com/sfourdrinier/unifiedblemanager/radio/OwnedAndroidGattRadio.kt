@@ -30,7 +30,6 @@ import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.core.content.IntentCompat
-import com.sfourdrinier.unifiedblemanager.protocol.UnifiedBleProtocolAndroidDispatcher
 import com.ubm.core.MobileCoreBridge.NotificationReceipt
 import java.lang.reflect.InvocationTargetException
 import java.util.ArrayDeque
@@ -605,7 +604,7 @@ internal object AndroidNotificationClock : () -> NotificationReceipt {
 
 /**
  * Pure Android BluetoothGatt radio core — no RxAndroidBle / RxJava.
- * Protocol-owned GATT operations used by [UnifiedBleProtocolAndroidDispatcher].
+ * Protocol-owned GATT operations used by the legacy dispatcher.
  *
  * Serializes GATT requests per device (Android allows only one outstanding
  * request at a time). Connection listeners are registered per-device so multi-

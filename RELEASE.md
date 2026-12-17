@@ -276,6 +276,15 @@ Qualify the exact candidate through the required local and cross-platform gates,
 independent review and sealed-package checks before tagging current `main`.
 Publication uses the existing trusted publisher; never publish from a laptop.
 
+## Releasing 5.4.0
+
+The minor release adds a standalone ARM64 Android host and a Godot Quest
+add-on that reuse the Android BLE owner. Build the Quest examples from the
+release source with the matching runtime and GDExtension. The
+[Quest 3 receipt](docs/evidence/quest-3-smoke-2026-12-17.md) covers the
+physical smoke scenarios. Quest 3S and the remaining Horizon OS qualification
+retain their documented test gates.
+
 ## Releasing 5.3.0
 
 Upgrade JavaScript, the Tauri plugin and mobile native artifacts together.
@@ -1335,7 +1344,7 @@ a green publish job and a package a consumer can actually install are not the
 same claim.
 
 ```sh
-version=5.3.0
+version=5.4.0
 
 npm view "unified-ble-manager@$version" version
 npm view unified-ble-manager dist-tags --json
@@ -1356,8 +1365,8 @@ Then verify:
 - its attached tarball/SBOM/license artifacts correspond to the release
   workflow output;
 - a clean consumer, in a directory outside this repository, can install
-  `unified-ble-manager@5.3.0` explicitly and import the documented host
-  entrypoints. A separate bare install must select npm `latest` (`5.3.0` after
+  `unified-ble-manager@5.4.0` explicitly and import the documented host
+  entrypoints. A separate bare install must select npm `latest` (`5.4.0` after
   stable publication). For RC verification, pin the actual numbered candidate
   instead and verify `next` separately. This
   catches a packaging gap the repository's

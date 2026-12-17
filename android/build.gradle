@@ -1,7 +1,7 @@
 // android/build.gradle
 
 buildscript {
-  ext.kotlin_version = "1.9.24"
+  ext.kotlin_version = project.name == "ubm-android-runtime" ? "2.1.20" : "1.9.24"
   repositories {
     google()
     mavenCentral()
@@ -14,20 +14,30 @@ buildscript {
 }
 
 apply plugin: "com.android.library"
-apply plugin: "com.facebook.react"
 apply plugin: "org.jetbrains.kotlin.android"
 apply from: file("elf-16k-verifier.gradle")
-apply from: file("bundle-js-inputs.gradle")
 
-def ubmJavaScriptPackageRoot = projectDir.parentFile
-def configureInstalledUbmBundleInputs = configureUbmBundleInputs
-rootProject.allprojects { applicationProject ->
-  applicationProject.pluginManager.withPlugin("com.android.application") {
-    configureInstalledUbmBundleInputs(applicationProject, ubmJavaScriptPackageRoot)
+// The standalone consumer explicitly includes this project as
+// :ubm-android-runtime. RN autolinking uses :unified-ble-manager.
+def standalone = name == "ubm-android-runtime"
+if (standalone) {
+  layout.buildDirectory.set(layout.projectDirectory.dir("build/native-runtime"))
+} else {
+  apply plugin: "com.facebook.react"
+  apply from: file("bundle-js-inputs.gradle")
+  def ubmJavaScriptPackageRoot = projectDir.parentFile
+  def configureInstalledUbmBundleInputs = configureUbmBundleInputs
+  rootProject.allprojects { applicationProject ->
+    applicationProject.pluginManager.withPlugin("com.android.application") {
+      configureInstalledUbmBundleInputs(applicationProject, ubmJavaScriptPackageRoot)
+    }
+  }
+  react {
+    jsRootDir = file("../src/")
+    libraryName = "BlePlx"
+    codegenJavaPackageName = "com.sfourdrinier.unifiedblemanager"
   }
 }
-
-def appProject = rootProject.allprojects.find { it.plugins.hasPlugin('com.android.application') }
 
 def getExtOrDefault(name) {
   return rootProject.ext.has(name) ? rootProject.ext.get(name) : project.properties["BlePlx_" + name]
@@ -58,7 +68,9 @@ android {
 
     sourceSets {
       main {
-        manifest.srcFile "src/main/AndroidManifestNew.xml"
+        if (!standalone) manifest.srcFile "src/main/AndroidManifestNew.xml"
+        else manifest.srcFile "src/nativeHost/AndroidManifest.xml"
+        java.srcDir standalone ? "src/nativeHost/java" : "src/reactHost/java"
       }
     }
   }
@@ -69,12 +81,15 @@ android {
     minSdk = getExtOrIntegerDefault("minSdkVersion")
     targetSdk = getExtOrIntegerDefault("targetSdkVersion")
     consumerProguardFiles "consumer-rules.pro"
-    buildConfigField "boolean", "IS_NEW_ARCHITECTURE_ENABLED", "true"
-    buildConfigField "String", "OWNED_RADIO_ID", "\"owned-android-gatt-v1\""
-    externalNativeBuild {
-      cmake {
-        arguments "-DANDROID_STL=c++_shared"
-        cppFlags "-std=c++20"
+    if (standalone) ndk { abiFilters "arm64-v8a" }
+    if (!standalone) {
+      buildConfigField "boolean", "IS_NEW_ARCHITECTURE_ENABLED", "true"
+      buildConfigField "String", "OWNED_RADIO_ID", "\"owned-android-gatt-v1\""
+      externalNativeBuild {
+        cmake {
+          arguments "-DANDROID_STL=c++_shared"
+          cppFlags "-std=c++20"
+        }
       }
     }
   }
@@ -85,7 +100,7 @@ android {
   }
 
   buildFeatures {
-    prefab = true
+    prefab = !standalone
   }
 
   lint {
@@ -103,7 +118,7 @@ android {
   testOptions {
     unitTests.returnDefaultValues = true
   }
-  externalNativeBuild {
+  if (!standalone) externalNativeBuild {
     cmake {
       path file("src/main/jni/CMakeLists.txt")
     }
@@ -116,17 +131,11 @@ repositories {
 }
 
 dependencies {
-  implementation "com.facebook.react:react-android"
+  if (!standalone) implementation "com.facebook.react:react-android"
   implementation "androidx.core:core:1.13.1"
   implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
   testImplementation "junit:junit:4.13.2"
   testImplementation "org.mockito:mockito-core:5.14.2"
-}
-
-react {
-  jsRootDir = file("../src/")
-  libraryName = "BlePlx"
-  codegenJavaPackageName = "com.sfourdrinier.unifiedblemanager"
 }
 
 // HOST-ANDROID (UBM 5.0, trackourhealth/bun-mono#1188): the Rust cdylib
@@ -165,7 +174,7 @@ react {
 // outputs isolated under build/ (never a shared tree). Source builds
 // package ONLY their own profile's staging via per-variant jniLibs
 // srcDirs; prebuilt builds package the committed src/main/jniLibs tree.
-def ubmRustAbis = ["armeabi-v7a", "arm64-v8a", "x86_64"]
+def ubmRustAbis = standalone ? ["arm64-v8a"] : ["armeabi-v7a", "arm64-v8a", "x86_64"]
 def ubmRustScript = file("build-rust-cdylib.sh")
 def ubmRust16kScript = file("check-elf-16k-pages.sh")
 def ubmNativeBuildRaw = System.getenv("UBM_NATIVE_BUILD")

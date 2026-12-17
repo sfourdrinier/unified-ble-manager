@@ -11,9 +11,9 @@ const appPlugin = fs.readFileSync(path.join(root, 'app.plugin.js'), 'utf8')
 const pluginSrc = fs.readFileSync(path.join(root, 'plugin/src/withBLE.ts'), 'utf8')
 
 describe('package identity (unified-ble-manager)', () => {
-  test('npm package name and stable 5.3.0 identity', () => {
+  test('npm package name and stable 5.4.0 identity', () => {
     expect(pkg.name).toBe('unified-ble-manager')
-    expect(pkg.version).toBe('5.3.0')
+    expect(pkg.version).toBe('5.4.0')
   })
 
   test('strict package exports isolate manager, backend authoring, and deterministic testing', () => {
@@ -71,10 +71,10 @@ describe('package identity (unified-ble-manager)', () => {
     expect(buildGradle).toContain('namespace = "com.sfourdrinier.unifiedblemanager"')
     expect(buildGradle).toContain('codegenJavaPackageName = "com.sfourdrinier.unifiedblemanager"')
     expect(pkg.codegenConfig.android.javaPackageName).toBe('com.sfourdrinier.unifiedblemanager')
-    const packageJava = path.join(root, 'android/src/main/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
+    const packageJava = path.join(root, 'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
     const controlJava = path.join(
       root,
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     expect(fs.existsSync(packageJava)).toBe(true)
     expect(fs.existsSync(controlJava)).toBe(true)

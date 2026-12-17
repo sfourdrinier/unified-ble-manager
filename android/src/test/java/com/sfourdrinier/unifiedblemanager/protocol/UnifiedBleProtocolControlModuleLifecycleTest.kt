@@ -8,7 +8,7 @@ class UnifiedBleProtocolControlModuleLifecycleTest {
   @Test
   fun `synchronous companion association failure clears the pending owner before rejecting`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val association = source.substring(
       source.indexOf("public synchronized void associateCompanionDevice"),
@@ -25,7 +25,7 @@ class UnifiedBleProtocolControlModuleLifecycleTest {
   @Test
   fun `invalidation keeps trying native cleanup after background cleanup fails`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val invalidation = source.substring(
       source.indexOf("public synchronized void invalidate"),
@@ -41,7 +41,7 @@ class UnifiedBleProtocolControlModuleLifecycleTest {
   @Test
   fun `invalidation clears attachment ownership only after every cleanup succeeds`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val invalidation = source.substring(
       source.indexOf("public synchronized void invalidate"),
@@ -58,7 +58,7 @@ class UnifiedBleProtocolControlModuleLifecycleTest {
   @Test
   fun `control surface remains part of the versioned handshake`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
 
     assertTrue(source.contains("requireVersionRange(request.getMap(\"controlSurface\")"))

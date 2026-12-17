@@ -1,4 +1,4 @@
-// android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java
+// android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java
 
 package com.sfourdrinier.unifiedblemanager.protocol;
 
