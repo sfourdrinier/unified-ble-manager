@@ -55,6 +55,21 @@ async fn collect(session: &ubm_mobile::MobileSession, kind: &str, count: usize) 
     .expect("expected scan records")
 }
 
+async fn wait_for_scan_seal(session: &ubm_mobile::MobileSession) -> Value {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let answer = ok(&call(session, "session.quiesce", "{}").await);
+            if answer["state"] == "sealed" {
+                return answer;
+            }
+            assert_eq!(answer["state"], "pending", "{answer}");
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("expected the scan ingress cutoff to seal")
+}
+
 #[tokio::test]
 async fn filtered_member_receives_partial_observation_for_public_evidence_matcher() {
     let (host, _) = fixture().await;
@@ -337,17 +352,7 @@ async fn cancelled_held_start_releases_captured_ingress_before_seal() {
     assert_eq!(error["code"], "operation.aborted");
     let records = collect(&session, "adv", 1).await;
     assert_eq!(of_type(&records, "adv")[0]["peerId"], "before-cancel");
-    let sealed = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let answer = ok(&call(&session, "session.quiesce", "{}").await);
-            if answer["state"] == "sealed" {
-                break answer;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let sealed = wait_for_scan_seal(&session).await;
     assert_eq!(sealed["afterCutoffItems"], 0);
     ok(&call(&session, "session.dispose", "{}").await);
     assert_eq!(parse(&host.shutdown().await)["state"], "released");
@@ -363,10 +368,7 @@ async fn failure_captured_after_cutoff_does_not_issue_a_terminal() {
         &json!({"serviceUuids":[],"duplicatePolicy":"all","operationId":"scan"}).to_string(),
     )
     .await);
-    assert_eq!(
-        ok(&call(&session, "session.quiesce", "{}").await)["state"],
-        "sealed"
-    );
+    wait_for_scan_seal(&session).await;
     assert_eq!(
         host.ingest(RadioIngress::ScanFailed {
             detail: "after cutoff".into()
@@ -990,10 +992,7 @@ async fn held_start_failure_scenario(native_fails: bool) {
     assert_eq!(records[terminal]["startOperationId"], "start");
     assert_eq!(records[terminal]["generation"], generation.to_string());
     assert_eq!(records[terminal]["error"]["detail"], "held failure");
-    assert_eq!(
-        ok(&call(&session, "session.quiesce", "{}").await)["state"],
-        "sealed"
-    );
+    wait_for_scan_seal(&session).await;
     ok(&call(&session, "session.dispose", "{}").await);
     ok(&call(&independent, "session.dispose", "{}").await);
     assert_eq!(parse(&host.shutdown().await)["state"], "released");
@@ -1796,10 +1795,7 @@ async fn captured_prefix_scenario(replace: bool, seal: bool, dispose: bool, rese
             "pending"
         );
         let independent = host.open_session("independent").unwrap();
-        assert_eq!(
-            ok(&call(&independent, "session.quiesce", "{}").await)["state"],
-            "sealed"
-        );
+        wait_for_scan_seal(&independent).await;
         ok(&call(&independent, "session.dispose", "{}").await);
     }
     if dispose {
@@ -1836,18 +1832,7 @@ async fn captured_prefix_scenario(replace: bool, seal: bool, dispose: bool, rese
         assert_eq!(record["peerId"], format!("prefix-{n}"));
     }
     if seal {
-        let sealed = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let answer = ok(&call(&session, "session.quiesce", "{}").await);
-                if answer["state"] == "sealed" {
-                    break answer;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(sealed["state"], "sealed");
+        wait_for_scan_seal(&session).await;
     }
     if let Some(replacement) = replacement {
         let records = collect(&replacement, "adv", 1).await;
@@ -1938,11 +1923,8 @@ async fn captured_failure_is_visible_while_native_stop_is_pending() {
         of_type(&records, "scan-end")[0]["error"]["detail"],
         "captured failure"
     );
-    let sealed = ok(&call(&session, "session.quiesce", "{}").await);
-    assert_eq!(
-        sealed["state"], "sealed",
-        "native cleanup remains separate from the published failure"
-    );
+    // The cutoff must seal while native cleanup is still held.
+    wait_for_scan_seal(&session).await;
     host.ingest(RadioIngress::Dropped {
         class: ubm_mobile::IngressClass::Control,
         detail: "independent event".into(),
@@ -2024,10 +2006,7 @@ async fn failure_arriving_during_native_stop_does_not_block_pump() {
         );
         let records = collect(&independent, "ingress-drop", 1).await;
         assert_eq!(of_type(&records, "ingress-drop")[0]["class"], "control");
-        assert_eq!(
-            ok(&call(&session, "session.quiesce", "{}").await)["state"],
-            "sealed"
-        );
+        wait_for_scan_seal(&session).await;
     })
     .await;
     radio.answer(stop, ubm_mobile::RadioCompletion::Unit);
@@ -2233,16 +2212,7 @@ async fn deadline_terminal_keeps_seal_pending_until_publication_finishes() {
     );
     *gate.release.0.lock().unwrap() = true;
     gate.release.1.notify_all();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if ok(&call(&session, "session.quiesce", "{}").await)["state"] == "sealed" {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_scan_seal(&session).await;
     let records = parse(&session.drain(256, 65536));
     assert_eq!(
         of_type(records["records"].as_array().unwrap(), "scan-end").len(),
