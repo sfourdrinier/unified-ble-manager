@@ -242,6 +242,11 @@ bounded streams with an immediate current snapshot followed by transitions; a
 watch cannot miss a transition between its successful registration and the
 returned initial snapshot.
 
+The shared Rust central defers a powered-on report received during adapter
+reset cleanup until the last reset fence settles. A report arriving at that
+boundary is applied immediately after the fence or delivered by the fence
+itself, so readiness does not depend on another platform callback.
+
 Security, parameter and write-readiness watches retain one in-flight source
 acquisition. Parameter and write-readiness iterator return aborts pending
 admission before waiting for its settlement, then releases any late resource.
