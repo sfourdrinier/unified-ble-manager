@@ -16,7 +16,7 @@ describe('React Native native entropy', () => {
 
   test('Android control module uses SecureRandom and rejects out-of-range lengths', () => {
     const source = fs.readFileSync(
-      path.join(root, 'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'),
+      path.join(root, 'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'),
       'utf8'
     )
     expect(source).toMatch(/void getRandomBytes\(double length, Promise promise\)/)

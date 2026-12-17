@@ -1,0 +1,27 @@
+config_version=5
+
+[application]
+
+config/name="UBM Quest BLE"
+run/main_scene="res://ble_harness.tscn"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+config/icon="res://addons/ubm_quest/ubm-mark-512.png"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/ubm_quest/plugin.cfg", "res://addons/qualification_permissions/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+environment/defaults/default_clear_color=Color(0.025, 0.04, 0.065, 1)
+
+[xr]
+
+openxr/enabled=true
+openxr/default_action_map="res://openxr_action_map.tres"
+openxr/extensions/hand_tracking=false
+openxr/extensions/eye_gaze_interaction=false
+openxr/foveation_eye_tracked=false

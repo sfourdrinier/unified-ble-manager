@@ -1,0 +1,52 @@
+plugins {
+  id "com.android.library" version "8.12.0"
+}
+
+apply from: file("../../../android/elf-16k-verifier.gradle")
+
+android {
+  namespace = "com.ubm.godot"
+  compileSdk = 35
+  defaultConfig {
+    minSdk = 32
+    consumerProguardFiles "consumer-rules.pro"
+    ndk { abiFilters "arm64-v8a" }
+  }
+}
+
+repositories {
+  google()
+  mavenCentral()
+}
+
+dependencies {
+  compileOnly "org.godotengine:godot:4.8.0.stable"
+  compileOnly project(":ubm-android-runtime")
+}
+
+def assetsDir = layout.buildDirectory.dir("generated/gdextension")
+def stageExtensionConfig = tasks.register("stageExtensionConfig", Sync) {
+  from("addon/plugin.gdextension")
+  into(assetsDir.map { it.dir("addons/ubm_quest") })
+}
+android.sourceSets.main.assets.srcDir(assetsDir)
+tasks.named("preBuild").configure { dependsOn(stageExtensionConfig) }
+
+["debug", "release"].each { mode ->
+  def staging = layout.buildDirectory.dir("generated/extension-libs/${mode}")
+  def rustPath = providers.gradleProperty("ubmGodotSo" + mode.capitalize())
+  def stageLibrary = tasks.register("stageUbmExtension" + mode.capitalize(), Sync) {
+    from(rustPath.map { file(it) })
+    into(staging.map { it.dir("arm64-v8a") })
+    doFirst {
+      if (!rustPath.isPresent() || !file(rustPath.get()).isFile() || file(rustPath.get()).name != "libubm_godot.so") {
+        throw new GradleException("Supply an arm64 libubm_godot.so via -PubmGodotSo${mode.capitalize()}")
+      }
+      logger.lifecycle(verifyUbmElf16k(file(rustPath.get()), "arm64-v8a"))
+    }
+  }
+  android.sourceSets[mode].jniLibs.srcDir(staging)
+  afterEvaluate {
+    tasks.named("merge" + mode.capitalize() + "JniLibFolders").configure { dependsOn(stageLibrary) }
+  }
+}

@@ -267,7 +267,7 @@ open class UbmCompanionPresenceService : CompanionDeviceService() {
               ContinuationStrategy.NATIVE -> RustCoreProcessHost.shared(application).executeNativeContinuation(address, declaration)
               ContinuationStrategy.FOREGROUND_SERVICE, ContinuationStrategy.HEADLESS_TASK -> RustCoreProcessHost.shared(application).continuationExecutor().executePlatform(declaration) {
                 if (declaration.strategy == ContinuationStrategy.FOREGROUND_SERVICE) RustCoreProcessHost.shared(application).foregroundContinuation().execute(address, declaration)
-                else UbmHeadlessContinuationService.dispatch(application, address, declaration)
+                else dispatchHostHeadlessContinuation(application, address, declaration)
               }
               ContinuationStrategy.RECORD_ONLY -> error("Record-only must not dispatch a continuation")
             }

@@ -1,0 +1,60 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ble_harness.gd" id="1_script"]
+[ext_resource type="Script" path="res://heart_monitor.gd" id="2_heart"]
+
+[sub_resource type="ViewportTexture" id="MonitorTexture"]
+viewport_path = NodePath("MonitorViewport")
+
+[sub_resource type="StandardMaterial3D" id="MonitorMaterial"]
+resource_local_to_scene = true
+transparency = 1
+shading_mode = 0
+no_depth_test = true
+albedo_texture = SubResource("MonitorTexture")
+
+[sub_resource type="QuadMesh" id="MonitorMesh"]
+resource_local_to_scene = true
+material = SubResource("MonitorMaterial")
+size = Vector2(2.2, 1.032)
+
+[node name="BleHarness" type="Node3D"]
+script = ExtResource("1_script")
+
+[node name="Origin" type="XROrigin3D" parent="."]
+
+[node name="Camera" type="XRCamera3D" parent="Origin"]
+current = true
+
+[node name="Panel" type="Label3D" parent="Origin/Camera"]
+position = Vector3(0, 0, -2.3)
+visible = false
+font_size = 35
+outline_size = 7
+pixel_size = 0.0021
+no_depth_test = true
+autowrap_mode = 3
+width = 555.0
+text = "UBM Quest BLE"
+
+[node name="HeartPanel" type="MeshInstance3D" parent="Origin/Camera"]
+position = Vector3(0, 0, -2.55)
+mesh = SubResource("MonitorMesh")
+
+[node name="MonitorViewport" type="SubViewport" parent="."]
+transparent_bg = true
+disable_3d = true
+size = Vector2i(1109, 520)
+render_target_update_mode = 2
+
+[node name="HeartMonitor" type="Control" parent="MonitorViewport"]
+layout_mode = 0
+offset_right = 1109.0
+offset_bottom = 520.0
+script = ExtResource("2_heart")
+
+[node name="RightController" type="XRController3D" parent="Origin"]
+tracker = &"right_hand"
+pose = &"aim"
+
+[connection signal="button_pressed" from="Origin/RightController" to="." method="_controller_pressed"]

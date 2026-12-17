@@ -74,7 +74,8 @@ tasks.register('createBundleReleaseJsAndAssets') {
   // before the app applies that plugin or registers its bundle task.
   const registration = fs
     .readFileSync(path.join(root, 'android/build.gradle'), 'utf8')
-    .match(/def ubmJavaScriptPackageRoot = projectDir\.parentFile[\s\S]*?(?=\ndef appProject)/u)?.[0]
+    .match(/def ubmJavaScriptPackageRoot = projectDir\.parentFile[\s\S]*?(?=\n  react \{)/u)?.[0]
+  assert.ok(registration, 'Android Gradle project must register React Native bundle inputs')
   fs.writeFileSync(
     path.join(copiedPackage, 'android/build.gradle'),
     fs.existsSync(helper)

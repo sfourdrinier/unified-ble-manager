@@ -6,6 +6,15 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-17
+
+- Add a standalone ARM64 Android runtime for native Rust applications and a
+  Godot OpenXR add-on targeting Quest 3 and Quest 3S. Both use the shared
+  Android BLE owner, with runtime permissions declared by the consuming app.
+- Add a Quest heart-monitor example with guided sensor selection, start and
+  stop, and a 30-second heart-rate and RR interval chart. The physical smoke
+  test covers Quest 3 with a Polar H10 and a GATT echo fixture.
+
 ## [5.3.0] - 2026-12-13
 
 - Add application-owned native notification consumers on Apple, Android and

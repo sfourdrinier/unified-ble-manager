@@ -1,0 +1,9 @@
+[configuration]
+
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.8"
+android_aar_plugin = true
+
+[libraries]
+
+android.arm64 = "libubm_godot.so"

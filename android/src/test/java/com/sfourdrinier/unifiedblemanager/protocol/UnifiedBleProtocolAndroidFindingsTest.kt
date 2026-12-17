@@ -35,7 +35,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `invalidation retains the native runtime when dispatcher cleanup remains retryable`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val invalidation = source.substring(
       source.indexOf("public synchronized void invalidate"),
@@ -52,7 +52,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `companion association captures its native ID before delivering result metadata`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val association = source.substring(
       source.indexOf("public synchronized void associateCompanionDevice"),
@@ -79,7 +79,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `companion association fails closed instead of resolving association ID zero`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val resolver = source.substring(
       source.indexOf("private synchronized void resolveAssociation"),
@@ -97,7 +97,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `companion association is unsupported before UI on pre API 33 hosts`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val association = source.substring(
       source.indexOf("public synchronized void associateCompanionDevice"),
@@ -127,7 +127,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `AssociationInfo getters are explicitly guarded on API 33`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val associationCreated = source.substring(
       source.indexOf("private synchronized void handleAssociationCreated"),
@@ -162,7 +162,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `API 33 association results fail closed without an AssociationInfo record`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val activityResult = source.substring(
       source.indexOf("public synchronized void onActivityResult"),
@@ -176,7 +176,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `companion callbacks retain request ownership through synchronized state helpers`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val association = source.substring(
       source.indexOf("public synchronized void associateCompanionDevice"),
@@ -208,7 +208,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `API 33 association results do not use the deprecated device extra`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java"
     )
     val activityResult = source.substring(
       source.indexOf("public synchronized void onActivityResult"),
@@ -226,7 +226,7 @@ class UnifiedBleProtocolAndroidFindingsTest {
   @Test
   fun `dispatcher records stamp the generated protocol version`() {
     val source = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
 
     assertTrue(source.contains("import com.sfourdrinier.unifiedblemanager.protocol.generated.NATIVE_PROTOCOL_VERSION"))

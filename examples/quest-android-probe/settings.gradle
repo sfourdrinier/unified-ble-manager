@@ -1,0 +1,11 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = 'UbmQuestProbe'
+include ':app', ':ubm-android-runtime'
+project(':ubm-android-runtime').projectDir = file('../../android')

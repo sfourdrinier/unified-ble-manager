@@ -324,7 +324,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
     assertTrue(callback.contains("classifyAndroidGattOperationFailure(\"characteristic-write\", status)"))
 
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val write = dispatcher.substring(
       dispatcher.indexOf("private fun write(command: ProtocolWireRecord)"),
@@ -623,7 +623,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun publicSubscribeUsesExactNotificationPathWhileLegacyPrivatePathStaysOrdinary() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val subscribe = dispatcher.substring(
       dispatcher.indexOf("private fun subscribe(command: ProtocolWireRecord, enable: Boolean)"),
@@ -787,7 +787,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun bondedPeerEnumerationDoesNotAcquireConnectionOrScanOwnership() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val enumeration = dispatcher.substring(
       dispatcher.indexOf("private fun enumerateBondedPeers"),
@@ -827,7 +827,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun bondedPeerTerminalUsesTheCommandCorrelationAndExactPendingRemoval() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val enumeration = dispatcher.substring(
       dispatcher.indexOf("private fun enumerateBondedPeers"),
@@ -865,7 +865,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun cccdFailureClaimsThePendingCommandBeforeEmittingItsTerminal() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val failure = dispatcher.substring(
       dispatcher.indexOf("private fun emitFailure"),
@@ -890,7 +890,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
       "android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OwnedAndroidGattRadio.kt"
     )
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
 
     assertTrue(radio.contains("data class BondedPeerSnapshot"))
@@ -903,7 +903,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun hostedAndroidCompileSeamsStayTypedUnambiguousAndAutoConnectPreserving() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val decoder = readAndroidSource(
       "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/ProtocolCommandDecoder.kt"
@@ -941,7 +941,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun dispatcherForwardsOwnedRadioServiceChangesAsDatabaseChangedEvents() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
 
     assertTrue(dispatcher.contains("radio.onServicesChanged = { deviceId ->"))
@@ -952,7 +952,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun connectDecodesAbi6IntentWithoutAnImplicitStringDefault() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
 
     assertTrue(dispatcher.contains("command.requiredString(20)"))
@@ -965,7 +965,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun serviceChangedInvalidatesNativeSubscriptionOwnershipAndRoutesBeforeDatabaseChanged() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val radio = readAndroidSource(
       "android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OwnedAndroidGattRadio.kt"
@@ -1063,7 +1063,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun securityPairTransportIsRequiredAndLeUsesTheExplicitAndroidTransport() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val radio = readAndroidSource(
       "android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OwnedAndroidGattRadio.kt"
@@ -1382,7 +1382,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun dispatcherForwardsResolvedSubscriptionModeToOwnedRadioCccdSelection() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val radio = readAndroidSource(
       "android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OwnedAndroidGattRadio.kt"
@@ -1547,7 +1547,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun adapterLossClearsProtocolGattRoutesBeforePublishingAdapterState() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val callback = dispatcher.substring(
       dispatcher.indexOf("radio.onAdapterState = {"),
@@ -1576,7 +1576,7 @@ class UnifiedBleProtocolAndroidDispatcherLifecycleTest {
   @Test
   fun unsubscribeIsIdempotentAfterAdapterLossClearsNativeOwnership() {
     val dispatcher = readAndroidSource(
-      "android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
+      "android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt"
     )
     val subscribe = dispatcher.substring(
       dispatcher.indexOf("private fun subscribe(command: ProtocolWireRecord, enable: Boolean)"),

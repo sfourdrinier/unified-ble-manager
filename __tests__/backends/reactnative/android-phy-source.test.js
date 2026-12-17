@@ -15,7 +15,7 @@ describe('Android PHY source seam', () => {
     const dispatcher = fs.readFileSync(
       path.join(
         repositoryRoot,
-        'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+        'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
       ),
       'utf8'
     )
@@ -37,14 +37,14 @@ describe('Android PHY source seam', () => {
     const control = fs.readFileSync(
       path.join(
         repositoryRoot,
-        'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+        'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
       ),
       'utf8'
     )
     const dispatcher = fs.readFileSync(
       path.join(
         repositoryRoot,
-        'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+        'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
       ),
       'utf8'
     )

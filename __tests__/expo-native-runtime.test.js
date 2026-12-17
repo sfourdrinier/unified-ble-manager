@@ -13,7 +13,7 @@ describe('Expo native runtime bridge source contract', () => {
   })
   test('Android refuses to publish a runtime digest without the plugin-owned marker', () => {
     const android = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/expo/UnifiedBleExpoRuntimeModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/expo/UnifiedBleExpoRuntimeModule.java'
     )
 
     expect(android).toContain('CONFIGURATION_MARKER_METADATA')
@@ -44,7 +44,7 @@ describe('Expo native runtime bridge source contract', () => {
 
   test('registers the Expo runtime module without changing the versioned protocol control surface', () => {
     const packageJson = JSON.parse(read('package.json'))
-    const packageJava = read('android/src/main/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
+    const packageJava = read('android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
     const controlSpec = read('src/NativeUnifiedBleProtocolControl.ts')
 
     expect(packageJson.codegenConfig.ios.modulesProvider).toEqual(

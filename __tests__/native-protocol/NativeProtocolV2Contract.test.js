@@ -261,7 +261,7 @@ describe('Native Protocol v2 schema authority', () => {
       const android = fs.readFileSync(androidSpec, 'utf8')
       const apple = fs.readFileSync(appleHeader, 'utf8')
       const androidImplementation = read(
-        'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+        'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
       )
       const appleImplementation = read('ios/UnifiedBleProtocolControl.mm')
       const appleControlStart = apple.indexOf('namespace NativeUnifiedBleProtocolControl')
@@ -296,9 +296,9 @@ describe('Native Protocol v2 schema authority', () => {
   })
 
   test('registers lifecycle-owned protocol control modules on Android and Apple', () => {
-    const androidPackage = read('android/src/main/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
+    const androidPackage = read('android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/BlePlxPackage.java')
     const androidControl = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     const appleControl = read('ios/UnifiedBleProtocolControl.mm')
     const packageJson = JSON.parse(read('package.json'))
@@ -319,10 +319,10 @@ describe('Native Protocol v2 schema authority', () => {
   test('installs the single native JSI binary runtime through metadata-only control', () => {
     const control = read('src/NativeUnifiedBleProtocolControl.ts')
     const androidControl = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     const androidBinding = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
     )
     const nativeBinding = read('android/src/main/jni/UnifiedBleProtocolJsiBinding.cpp')
     const runtime = read('native/protocol/src/NativeProtocolControlRuntime.cpp')
@@ -346,10 +346,10 @@ describe('Native Protocol v2 schema authority', () => {
 
   test('installs Android JSI through the architecture-neutral JS call invoker', () => {
     const androidControl = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     const androidBinding = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
     )
     const nativeBinding = read('android/src/main/jni/UnifiedBleProtocolJsiBinding.cpp')
 
@@ -365,10 +365,10 @@ describe('Native Protocol v2 schema authority', () => {
   test('keeps Android PHY runtime truth in the versioned handshake extension without changing protocol-v2 records', () => {
     const control = read('src/NativeUnifiedBleProtocolControl.ts')
     const androidControl = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
     const dispatcher = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
     )
     const schema = read('src/native-protocol/generated/native-protocol-v2-schema.ts')
 
@@ -390,7 +390,7 @@ describe('Native Protocol v2 schema authority', () => {
     const swift = read('ios/Generated/NativeProtocolV2Schema.swift')
     const typescript = read('src/native-protocol/generated/native-protocol-v2-schema.ts')
     const androidControl = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolControlModule.java'
     )
 
     expect(schema.version).toBe(2)
@@ -435,10 +435,10 @@ describe('Native Protocol v2 schema authority', () => {
   test('carries every public Android ScanRecord advertisement field through the generated protocol records', () => {
     const radio = read('android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OwnedAndroidGattRadio.kt')
     const dispatcher = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
     )
     const javaBinding = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolJsiBinding.java'
     )
     const jniBinding = read('android/src/main/jni/UnifiedBleProtocolJsiBinding.cpp')
 
@@ -472,7 +472,7 @@ describe('Native Protocol v2 schema authority', () => {
 
   test('gates additive Android security events and rejects hidden bond APIs', () => {
     const dispatcher = read(
-      'android/src/main/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
+      'android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/protocol/UnifiedBleProtocolAndroidDispatcher.kt'
     )
     const radio = read('android/src/main/java/com/sfourdrinier/unifiedblemanager/radio/OwnedAndroidGattRadio.kt')
     const boundary = read('src/native-protocol/rn-android-boundary.ts')

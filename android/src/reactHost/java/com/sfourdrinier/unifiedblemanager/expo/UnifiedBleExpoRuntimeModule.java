@@ -1,4 +1,4 @@
-// android/src/main/java/com/sfourdrinier/unifiedblemanager/expo/UnifiedBleExpoRuntimeModule.java
+// android/src/reactHost/java/com/sfourdrinier/unifiedblemanager/expo/UnifiedBleExpoRuntimeModule.java
 package com.sfourdrinier.unifiedblemanager.expo;
 
 import android.Manifest;

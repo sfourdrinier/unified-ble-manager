@@ -8,12 +8,12 @@ your lockfile. Published release history and immutable source identities are
 recorded in [`RELEASE.md`](RELEASE.md); source preparation is not publication.
 
 ```sh
-pnpm add unified-ble-manager@5.3.0
+pnpm add unified-ble-manager@5.4.0
 ```
 
 Pin the exact release and rebuild native projects. Never mix a 4.0.28 binary
-with 5.x JavaScript. After the 5.3.0 release is published, unpinned installs
-select npm `latest` (5.3.0).
+with 5.x JavaScript. After the 5.4.0 release is published, unpinned installs
+select npm `latest` (5.4.0).
 Package SemVer does not promote backend hardware-evidence labels.
 
 ## Mobile construction, permissions and restoration

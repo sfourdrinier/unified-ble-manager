@@ -47,7 +47,17 @@ class NativeSessionOwner internal constructor(
     queue.call("session.drain", reply) { sessions.drain(sessionId, maxItems.toDouble(), maxBytes.toDouble(), it) }
 
   fun close(reply: RustCoreSessions.Reply) =
-    queue.call("session.close", reply, closing = true) { sessions.closeSession(sessionId, it) }
+    close(reply, requireIdle = true)
+
+  /** The Rust client stops admitting calls first. Native disposal cancels and settles the accepted operations. */
+  internal fun closeCancellingPending(reply: RustCoreSessions.Reply) =
+    close(reply, requireIdle = false)
+
+  private fun close(reply: RustCoreSessions.Reply, requireIdle: Boolean) =
+    queue.call("session.close", reply, requireIdle = requireIdle) { sessions.closeSession(sessionId, it) }
+
+  /** Transfer cleanup to the process host when the application's owner disappears. */
+  internal fun abandon() = queue.dispatch { sessions.invalidate() }
 }
 
 /** One admitted call owns one slot through its reply, including asynchronous
@@ -65,7 +75,7 @@ internal class NativeSessionQueue(private val pool: Executor, private val log: (
   fun call(
     operation: String,
     reply: RustCoreSessions.Reply,
-    closing: Boolean = false,
+    requireIdle: Boolean = false,
     start: (RustCoreSessions.Reply) -> Unit
   ) {
     if (slots.decrementAndGet() < 0) {
@@ -74,7 +84,7 @@ internal class NativeSessionQueue(private val pool: Executor, private val log: (
       return
     }
     dispatch {
-      if (closing && inFlight != 0) {
+      if (requireIdle && inFlight != 0) {
         slots.incrementAndGet()
         reply.reject(RustCoreRejection("ownership.denied", "core", operation, "native session replies are pending"))
         return@dispatch

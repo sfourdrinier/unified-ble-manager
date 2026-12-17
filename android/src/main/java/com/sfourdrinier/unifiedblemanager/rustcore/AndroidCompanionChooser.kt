@@ -1,5 +1,3 @@
-// android/src/main/java/com/sfourdrinier/unifiedblemanager/rustcore/ReactCompanionChooser.kt
-
 package com.sfourdrinier.unifiedblemanager.rustcore
 
 import android.app.Activity
@@ -14,15 +12,14 @@ import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
-import com.facebook.react.bridge.ActivityEventListener
-import com.facebook.react.bridge.ReactApplicationContext
 import com.sfourdrinier.unifiedblemanager.companion.CompanionAssociations
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 import org.json.JSONArray
 
 /**
  * Companion Device Manager chooser for the Rust route (`AssociateCompanion`),
- * bound to one React context's foreground Activity. Same platform behavior as
+ * bound to the host's foreground Activity. Same platform behavior as
  * the legacy protocol-control association (API 33+, one association at a
  * time, the system UI result or `onAssociationCreated` resolves it).
  *
@@ -32,34 +29,32 @@ import org.json.JSONArray
  * Only an unscoped request (no name identifies the device) always reaches
  * the chooser.
  */
-class ReactCompanionChooser @JvmOverloads constructor(
-  private val reactContext: ReactApplicationContext,
+open class AndroidCompanionChooser(
+  private val context: Context,
+  private val currentActivity: () -> Activity?,
+  private val runOnUiThread: (() -> Unit) -> Unit,
   private val sdkInt: Int = Build.VERSION.SDK_INT,
   private val hasCompanionFeature: () -> Boolean = {
-    reactContext.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)
+    context.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)
   }
-) : CompanionPort, ActivityEventListener {
+) : CompanionPort {
   private var pending: ((Result<CompanionAssociation>) -> Unit)? = null
   private var pendingRequestCode = 0
   private var pendingAssociationId = 0
   private var uiLaunched = false
-  private var nextRequestCode = FIRST_REQUEST_CODE
+  private var detached = false
   private var pendingActivity: Activity? = null
   private val cancelledBeforeAdmission = mutableSetOf<(Result<CompanionAssociation>) -> Unit>()
 
   fun available(): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU && hasCompanionFeature()
 
-  init {
-    reactContext.addActivityEventListener(this)
-  }
-
   @Synchronized
-  fun detach() {
+  open fun detach() {
+    detached = true
     // Context invalidation must retire the exact UI owner, not merely settle
     // its promise while leaving the system activity alive. Reuse cancellation
     // so a refused activity release keeps its owner rather than faking success.
     pending?.let { cancelAssociation(it) }
-    reactContext.removeActivityEventListener(this)
   }
 
   @Synchronized
@@ -79,7 +74,7 @@ class ReactCompanionChooser @JvmOverloads constructor(
       cancelledBeforeAdmission.add(onResult)
       return true
     }
-    reactContext.runOnUiQueueThread {
+    runOnUiThread {
       synchronized(this) {
         if (pending !== onResult) return@synchronized
         try {
@@ -100,6 +95,7 @@ class ReactCompanionChooser @JvmOverloads constructor(
       onResult(Result.failure(RadioPortFailure(RadioFailureKind.CANCELLED, "Chooser cancelled before admission")))
       return
     }
+    if (detached) throw activityUnavailable()
     if (sdkInt < Build.VERSION_CODES.TIRAMISU || !hasCompanionFeature()) {
       throw RadioPortFailure(
         RadioFailureKind.UNSUPPORTED,
@@ -114,7 +110,7 @@ class ReactCompanionChooser @JvmOverloads constructor(
         nativeCode = "associationBusy"
       )
     }
-    val manager = reactContext.getSystemService(Context.COMPANION_DEVICE_SERVICE) as? CompanionDeviceManager
+    val manager = context.getSystemService(Context.COMPANION_DEVICE_SERVICE) as? CompanionDeviceManager
       ?: throw RadioPortFailure(
         RadioFailureKind.UNSUPPORTED,
         "Companion Device Manager is unavailable",
@@ -134,16 +130,17 @@ class ReactCompanionChooser @JvmOverloads constructor(
       )
       return
     }
-    val activity = reactContext.currentActivity
-      ?: throw RadioPortFailure(
-        RadioFailureKind.UNSUPPORTED,
-        "a foreground Activity is required to launch the chooser",
-        nativeCode = "associationActivityUnavailable"
-      )
+    val activity = currentActivity() ?: throw activityUnavailable()
     val request = if (filtersJson == null) buildCompanionAssociationRequest(name, serviceUuid)
       else buildFilteredCompanionAssociationRequest(filtersJson)
-    val requestCode = nextRequestCode
-    nextRequestCode = if (requestCode == Int.MAX_VALUE) FIRST_REQUEST_CODE else requestCode + 1
+    // Android can deliver the old Activity's result to a replacement instance.
+    // Never give another chooser the same code during this process lifetime.
+    val requestCode = nextRequestCode.getAndUpdate { if (it <= LAST_REQUEST_CODE) it + 1 else it }
+    if (requestCode > LAST_REQUEST_CODE) throw RadioPortFailure(
+      RadioFailureKind.PLATFORM,
+      "Companion chooser activity request codes are exhausted for this process",
+      nativeCode = "associationRequestCodesExhausted"
+    )
     pending = onResult
     pendingRequestCode = requestCode
     pendingAssociationId = 0
@@ -209,7 +206,7 @@ class ReactCompanionChooser @JvmOverloads constructor(
         nativeCode = "unsupportedAssociation"
       )
     }
-    return reactContext.getSystemService(Context.COMPANION_DEVICE_SERVICE) as? CompanionDeviceManager
+    return context.getSystemService(Context.COMPANION_DEVICE_SERVICE) as? CompanionDeviceManager
       ?: throw RadioPortFailure(
         RadioFailureKind.UNSUPPORTED,
         "Companion Device Manager is unavailable",
@@ -238,20 +235,46 @@ class ReactCompanionChooser @JvmOverloads constructor(
 
   @Synchronized
   private fun launch(activity: Activity, sender: IntentSender, owner: (Result<CompanionAssociation>) -> Unit, requestCode: Int) {
-    if (pending !== owner || pendingRequestCode != requestCode || uiLaunched) return
-    reactContext.runOnUiQueueThread {
-      synchronized(this) {
-        if (pending !== owner || pendingRequestCode != requestCode || uiLaunched) return@synchronized
-        try {
-          uiLaunched = true
-          activity.startIntentSenderForResult(sender, requestCode, null, 0, 0, 0)
-        } catch (error: IntentSender.SendIntentException) {
-          rejectIf(owner, RadioPortFailure(RadioFailureKind.PLATFORM,
-            "Companion Device Manager system UI could not be launched", cause = error, nativeCode = "associationUiLaunchFailed"))
+    if (detached || pending !== owner || pendingRequestCode != requestCode || uiLaunched) return
+    try {
+      runOnUiThread {
+        synchronized(this) {
+          if (detached || pending !== owner || pendingRequestCode != requestCode || uiLaunched) return@synchronized
+          if (activity !== currentActivity() || activity.isFinishing || activity.isDestroyed) {
+            reject(activityUnavailable())
+            return@synchronized
+          }
+          try {
+            uiLaunched = true
+            activity.startIntentSenderForResult(sender, requestCode, null, 0, 0, 0)
+          } catch (error: IntentSender.SendIntentException) {
+            rejectLaunch(owner, error)
+          } catch (error: RuntimeException) {
+            rejectLaunch(owner, error)
+          }
         }
       }
+    } catch (error: RuntimeException) {
+      rejectLaunch(owner, error)
     }
   }
+
+  private fun rejectLaunch(owner: (Result<CompanionAssociation>) -> Unit, error: Exception) {
+    val kind = when (error) {
+      is SecurityException -> RadioFailureKind.PERMISSION_DENIED
+      is UnsupportedOperationException -> RadioFailureKind.UNSUPPORTED
+      else -> RadioFailureKind.PLATFORM
+    }
+    val nativeCode = if (error is IntentSender.SendIntentException) "associationUiLaunchFailed" else error.javaClass.name
+    rejectIf(owner, RadioPortFailure(kind, error.message ?: "Companion Device Manager system UI could not be launched",
+      cause = error, nativeCode = nativeCode))
+  }
+
+  private fun activityUnavailable() = RadioPortFailure(
+    RadioFailureKind.UNSUPPORTED,
+    "a foreground Activity is required to launch the chooser",
+    nativeCode = "associationActivityUnavailable"
+  )
 
   @Synchronized
   private fun created(owner: (Result<CompanionAssociation>) -> Unit, info: AssociationInfo) {
@@ -261,8 +284,8 @@ class ReactCompanionChooser @JvmOverloads constructor(
   }
 
   @Synchronized
-  override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
-    if (requestCode != pendingRequestCode || pending == null || !uiLaunched) return
+  open fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+    if (activity !== pendingActivity || requestCode != pendingRequestCode || pending == null || !uiLaunched) return
     if (resultCode != Activity.RESULT_OK || data == null) {
       reject(
         RadioPortFailure(
@@ -290,8 +313,6 @@ class ReactCompanionChooser @JvmOverloads constructor(
       )
     )
   }
-
-  override fun onNewIntent(intent: Intent) {}
 
   private fun resolve(associationId: Int, peerId: String?, displayName: String?) {
     val owner = pending ?: return
@@ -331,6 +352,8 @@ class ReactCompanionChooser @JvmOverloads constructor(
 
   private companion object {
     const val FIRST_REQUEST_CODE = 0x5552
+    const val LAST_REQUEST_CODE = 0xFFFF
+    val nextRequestCode = AtomicInteger(FIRST_REQUEST_CODE)
   }
 }
 

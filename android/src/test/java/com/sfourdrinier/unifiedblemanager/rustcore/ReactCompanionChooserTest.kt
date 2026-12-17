@@ -2,6 +2,7 @@
 
 package com.sfourdrinier.unifiedblemanager.rustcore
 
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -15,11 +16,13 @@ import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.net.MacAddress
 import android.os.Build
 import com.facebook.react.bridge.ReactApplicationContext
 import com.sfourdrinier.unifiedblemanager.radio.OwnedAndroidGattRadio
 import java.util.regex.Pattern
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,6 +47,97 @@ import org.mockito.Mockito.verify
  * device, which is how the wrong association happened).
  */
 class ReactCompanionChooserTest {
+  @Test
+  fun replacementActivityDoesNotConsumeThePreviousChooserResult() = withAssociationRequestBuilders {
+    val sender = mock(IntentSender::class.java)
+    val first = chooserFixture()
+    val second = chooserFixture()
+    val firstCodes = mutableListOf<Int>()
+    val secondCodes = mutableListOf<Int>()
+    captureLaunchCodes(first.activity, firstCodes)
+    captureLaunchCodes(second.activity, secondCodes)
+    first.associate().onAssociationPending(sender)
+    first.chooser.detach()
+    val currentResults = mutableListOf<Result<CompanionAssociation>>()
+    second.associate(currentResults).onAssociationPending(sender)
+
+    second.chooser.onActivityResult(second.activity, firstCodes.single(), Activity.RESULT_CANCELED, null)
+    assertTrue(currentResults.isEmpty())
+    second.chooser.onActivityResult(second.activity, secondCodes.single(), Activity.RESULT_CANCELED, null)
+    assertEquals(1, currentResults.size)
+  }
+
+  @Test
+  fun aQueuedLaunchCannotUseTheDetachedActivity() = withAssociationRequestBuilders {
+    val ui = mutableListOf<() -> Unit>()
+    val fixture = chooserFixture { ui.add(it) }
+    val results = mutableListOf<Result<CompanionAssociation>>()
+    fixture.associate(results).onAssociationPending(mock(IntentSender::class.java))
+
+    fixture.chooser.detach()
+    ui.forEach { it() }
+
+    verify(fixture.activity, never()).startIntentSenderForResult(any(), anyInt(), any(), anyInt(), anyInt(), anyInt())
+    assertEquals(RadioFailureKind.CANCELLED, (results.single().exceptionOrNull() as RadioPortFailure).kind)
+  }
+
+  @Test
+  fun activityLaunchPermissionRefusalReachesTheOwnerAndDoesNotBlockRetry() = withAssociationRequestBuilders {
+    val fixture = chooserFixture()
+    val refusal = SecurityException("headset denied chooser launch")
+    org.mockito.Mockito.doThrow(refusal).doNothing().`when`(fixture.activity)
+      .startIntentSenderForResult(any(), anyInt(), any(), anyInt(), anyInt(), anyInt())
+    val results = mutableListOf<Result<CompanionAssociation>>()
+    val sender = mock(IntentSender::class.java)
+
+    fixture.associate(results).onAssociationPending(sender)
+
+    val failure = results.single().exceptionOrNull() as RadioPortFailure
+    assertEquals(RadioFailureKind.PERMISSION_DENIED, failure.kind)
+    assertEquals(refusal.message, failure.message)
+    fixture.associate().onAssociationPending(sender)
+    verify(fixture.activity, org.mockito.Mockito.times(2))
+      .startIntentSenderForResult(any(), anyInt(), any(), anyInt(), anyInt(), anyInt())
+  }
+
+  private class ChooserFixture(runOnUiThread: (() -> Unit) -> Unit) {
+    val activity: Activity = mock(Activity::class.java)
+    private val manager: CompanionDeviceManager = mock(CompanionDeviceManager::class.java)
+    private val context: Context = mock(Context::class.java)
+    private lateinit var callback: CompanionDeviceManager.Callback
+    val chooser = AndroidCompanionChooser(context, { activity }, runOnUiThread, 33) { true }
+
+    init {
+      doReturn(manager).`when`(context).getSystemService(Context.COMPANION_DEVICE_SERVICE)
+      doAnswer { invocation -> callback = invocation.getArgument(1); null }.`when`(manager)
+        .associate(any(AssociationRequest::class.java), any(CompanionDeviceManager.Callback::class.java), org.mockito.ArgumentMatchers.isNull())
+    }
+
+    fun associate(results: MutableList<Result<CompanionAssociation>> = mutableListOf()): CompanionDeviceManager.Callback {
+      chooser.associate(null, null) { results.add(it) }
+      return callback
+    }
+  }
+
+  private fun chooserFixture(runOnUiThread: (() -> Unit) -> Unit = { it() }) = ChooserFixture(runOnUiThread)
+
+  private fun captureLaunchCodes(activity: Activity, codes: MutableList<Int>) {
+    doAnswer { invocation -> codes.add(invocation.getArgument(1)); null }.`when`(activity)
+      .startIntentSenderForResult(any(), anyInt(), any(), anyInt(), anyInt(), anyInt())
+  }
+
+  private fun withAssociationRequestBuilders(test: () -> Unit) {
+    mockConstruction(BluetoothLeDeviceFilter.Builder::class.java, { builder, _ ->
+      doReturn(mock(BluetoothLeDeviceFilter::class.java)).`when`(builder).build()
+    }).use {
+      mockConstruction(AssociationRequest.Builder::class.java, { builder, _ ->
+        doReturn(builder).`when`(builder).addDeviceFilter(any())
+        doReturn(builder).`when`(builder).setSingleDevice(anyBoolean())
+        doReturn(mock(AssociationRequest::class.java)).`when`(builder).build()
+      }).use { test() }
+    }
+  }
+
   @Test
   fun selectedCompanionLowercaseMacOpensTheExactAndroidGattDevice() {
     val reactContext = mock(ReactApplicationContext::class.java)
@@ -128,7 +222,7 @@ class ReactCompanionChooserTest {
     var completions = 0
     val callback: (Result<CompanionAssociation>) -> Unit = { completions++ }
     fun field(name: String, value: Any) {
-      ReactCompanionChooser::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(chooser, value)
+      AndroidCompanionChooser::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(chooser, value)
     }
     field("pending", callback)
     field("pendingActivity", activity)
@@ -179,13 +273,16 @@ class ReactCompanionChooserTest {
       result = it
     }
     fun field(name: String, value: Any) {
-      ReactCompanionChooser::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(chooser, value)
+      AndroidCompanionChooser::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(chooser, value)
     }
     field("pending", callback)
     field("pendingRequestCode", 0x5552)
     field("pendingAssociationId", 10)
     field("uiLaunched", true)
+    field("pendingActivity", activity)
 
+    chooser.onActivityResult(mock(android.app.Activity::class.java), 0x5552, android.app.Activity.RESULT_CANCELED, null)
+    org.junit.Assert.assertEquals(0, completions)
     chooser.onActivityResult(activity, 0x5552, android.app.Activity.RESULT_OK, Intent())
     chooser.onActivityResult(activity, 0x5552, android.app.Activity.RESULT_OK, Intent())
 
@@ -210,7 +307,7 @@ class ReactCompanionChooserTest {
       completed = true
     }
     fun field(name: String, value: Any) {
-      ReactCompanionChooser::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(chooser, value)
+      AndroidCompanionChooser::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(chooser, value)
     }
     field("pending", callback)
     field("pendingActivity", activity)
