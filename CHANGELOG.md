@@ -14,6 +14,8 @@ All notable changes to `unified-ble-manager` are documented here.
 - Add a Quest heart-monitor example with guided sensor selection, start and
   stop, and a 30-second heart-rate and RR interval chart. The physical smoke
   test covers Quest 3 with a Polar H10 and a GATT echo fixture.
+- Fix a race in the shared Rust central that could leave Bluetooth reported
+  as unavailable when a powered-on event arrived as adapter reset finished.
 
 ## [5.3.0] - 2026-12-13
 

@@ -7175,21 +7175,29 @@ mod scan_stop_race_tests {
         let mut resets = host.inner.central.adapter_reset_events();
         let mut off = crate::test_common::adapter_on();
         off.power = crate::AdapterPower::Off;
-        host.ingest(crate::RadioIngress::AdapterState(off));
+        assert_eq!(
+            host.ingest(crate::RadioIngress::AdapterState(off)),
+            crate::IngressStatus::Accepted
+        );
         tokio::time::timeout(std::time::Duration::from_secs(5), resets.recv())
             .await
-            .unwrap()
+            .expect("powered-off adapter reset did not settle")
             .unwrap();
-        host.ingest(crate::RadioIngress::AdapterState(
-            crate::test_common::adapter_on(),
-        ));
+        // Report power-on as soon as the reset receipt is observable. Its
+        // retirement worker may still be handing off the deferred power state.
+        assert_eq!(
+            host.ingest(crate::RadioIngress::AdapterState(
+                crate::test_common::adapter_on(),
+            )),
+            crate::IngressStatus::Accepted
+        );
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while host.inner.central.adapter_status().lost {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .unwrap();
+        .expect("the accepted powered-on report did not clear adapter loss");
     }
 
     fn hold_publication(session: &MobileSession, kind: &'static str) -> Arc<PublicationTestGate> {

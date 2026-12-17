@@ -14257,19 +14257,13 @@ async fn scan_loop<B: RadioBoundary>(inner: Arc<Inner<B>>, mut stop: watch::Rece
                         parity::publish_security(&inner, &peer_id, state);
                     }
                     Some(RadioEvent::AdapterState(state)) => {
-                        if state == AdapterPowerState::PoweredOn && inner.pending_adapter_reset.load(Ordering::SeqCst) != 0 {
-                            *lock_std(&inner.pending_adapter_power) = Some(state);
+                        if state == AdapterPowerState::PoweredOn && defer_adapter_power_on(&inner) {
                             continue;
                         }
                         let loss = note_power(&inner, state);
-                        let sequence = inner.adapter_sequence.fetch_add(1, Ordering::SeqCst) + 1;
-                        let event = AdapterEvent { sequence, state };
-                        // Zero receivers is not a failure: the state stays
-                        // readable through `adapter_state`.
-                        let _ = inner.adapter.send(event);
-                        inner.signal(CentralSignal::Adapter(event));
+                        let event = publish_adapter_power(&inner, state);
                         if let Some(cause) = loss {
-                            defer_adapter_reset(&inner, cause, Some(state), Some(sequence)).await;
+                            defer_adapter_reset(&inner, cause, Some(state), Some(event.sequence)).await;
                         }
                     }
                     Some(RadioEvent::AdapterAuthorization(authorization)) => {
@@ -14448,17 +14442,48 @@ fn note_power<B>(inner: &Inner<B>, state: AdapterPowerState) -> Option<AdapterLo
     inner.teardown_on_loss.then_some(cause)
 }
 
+fn defer_adapter_power_on<B>(inner: &Inner<B>) -> bool {
+    // The final reset must not take the pending report between this check
+    // and the handoff of PoweredOn.
+    let mut pending = lock_std(&inner.pending_adapter_power);
+    if inner.pending_adapter_reset.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    *pending = Some(AdapterPowerState::PoweredOn);
+    true
+}
+
+fn finish_adapter_reset<B>(inner: &Inner<B>) {
+    let deferred_power = {
+        let mut pending = lock_std(&inner.pending_adapter_power);
+        if inner.pending_adapter_reset.fetch_sub(1, Ordering::SeqCst) == 1 {
+            pending.take()
+        } else {
+            None
+        }
+    };
+    if let Some(state) = deferred_power {
+        note_power(inner, state);
+        publish_adapter_power(inner, state);
+    }
+}
+
+fn publish_adapter_power<B>(inner: &Inner<B>, state: AdapterPowerState) -> AdapterEvent {
+    let sequence = inner.adapter_sequence.fetch_add(1, Ordering::SeqCst) + 1;
+    let event = AdapterEvent { sequence, state };
+    // The snapshot stays readable even when there are no receivers.
+    let _ = inner.adapter.send(event);
+    inner.signal(CentralSignal::Adapter(event));
+    event
+}
+
 /// Wake [`DesktopCentral::await_usable_adapter`] waiters after a fact
 /// changed without a power report (authorization, presence).
 fn wake_state_waiters<B>(inner: &Inner<B>) -> AdapterEvent {
     let state = lock_std(&inner.adapter_facts)
         .power
         .unwrap_or(AdapterPowerState::Unknown);
-    let sequence = inner.adapter_sequence.fetch_add(1, Ordering::SeqCst) + 1;
-    let event = AdapterEvent { sequence, state };
-    let _ = inner.adapter.send(event);
-    inner.signal(CentralSignal::Adapter(event));
-    event
+    publish_adapter_power(inner, state)
 }
 
 /// The adapter facts at open, read from the radio when it has an adapter
@@ -14641,16 +14666,7 @@ async fn defer_adapter_reset<B: RadioBoundary>(
         adapter_reset(&inner, cause, power, adapter_sequence).await;
         #[cfg(target_os = "linux")]
         lock_std(&inner.uncertain_physical_losses).clear();
-        if inner.pending_adapter_reset.fetch_sub(1, Ordering::SeqCst) == 1 {
-            let pending = lock_std(&inner.pending_adapter_power).take();
-            if let Some(state) = pending {
-                note_power(&inner, state);
-                let sequence = inner.adapter_sequence.fetch_add(1, Ordering::SeqCst) + 1;
-                let event = AdapterEvent { sequence, state };
-                let _ = inner.adapter.send(event);
-                inner.signal(CentralSignal::Adapter(event));
-            }
-        }
+        finish_adapter_reset(&inner);
         let _ = done.send(());
     });
 }
@@ -15323,16 +15339,7 @@ fn reserve_retirement<B: RadioBoundary>(
             .await;
             #[cfg(target_os = "linux")]
             lock_std(&inner.uncertain_physical_losses).clear();
-            if inner.pending_adapter_reset.fetch_sub(1, Ordering::SeqCst) == 1 {
-                let pending = lock_std(&inner.pending_adapter_power).take();
-                if let Some(state) = pending {
-                    note_power(&inner, state);
-                    let sequence = inner.adapter_sequence.fetch_add(1, Ordering::SeqCst) + 1;
-                    let event = AdapterEvent { sequence, state };
-                    let _ = inner.adapter.send(event);
-                    inner.signal(CentralSignal::Adapter(event));
-                }
-            }
+            finish_adapter_reset(&inner);
             inner.retirement_overflow.store(false, Ordering::SeqCst);
             drop(gate);
             let _ = done.send(());
