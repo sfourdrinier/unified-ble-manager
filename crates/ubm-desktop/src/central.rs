@@ -7747,6 +7747,27 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             .await
             .map(|report| report.release)
     }
+    /// The answer for a link an adapter reset or a confirmed loss ended while this lease's release
+    /// was underway. Another generation under the same lease name is not this link.
+    fn reset_released(
+        &self,
+        peer_key: &str,
+        lease: &str,
+        released: &Generations,
+    ) -> Option<DisconnectReport> {
+        let key = (peer_key.to_owned(), lease.to_owned());
+        let mut receipts = lock_std(&self.inner.retired_leases);
+        if receipts.get(&key)?.connection_generation != released.connection {
+            return None;
+        }
+        let original = receipts.remove(&key)?;
+        Some(DisconnectReport {
+            release: LinkRelease::AlreadyReleased,
+            connection_generation: original.connection_generation,
+            platform: None,
+        })
+    }
+
     async fn disconnect_report(
         &self,
         peer_id: &str,
@@ -7795,6 +7816,9 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             {
                 let core = self.inner.core.lock().await;
                 if core.connection_generation(&peer_key) != generation.connection {
+                    if let Some(report) = self.reset_released(&peer_key, lease, generation) {
+                        return Ok(report);
+                    }
                     return Err(contract_error(
                         BleErrorCode::ConnectionStale,
                         BleErrorDomain::Connection,
@@ -7818,6 +7842,9 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             if let Some((generation, _)) = &retirement
                 && core.connection_generation(&peer_key) != generation.connection
             {
+                if let Some(report) = self.reset_released(&peer_key, lease, generation) {
+                    return Ok(report);
+                }
                 return Err(contract_error(
                     BleErrorCode::ConnectionStale,
                     BleErrorDomain::Connection,
@@ -24715,6 +24742,86 @@ mod adapter_tests {
             2,
             "enable once, disable once"
         );
+    }
+
+    /// An adapter reset may land at any step of a release. The core mutex is fair, so holding it
+    /// lets the release take exactly one step at a time before the reset queues behind it.
+    #[tokio::test]
+    async fn a_reset_at_any_step_of_a_release_leaves_it_done_or_retryable() {
+        reset_at_every_step(false).await;
+        reset_at_every_step(true).await;
+    }
+
+    async fn reset_at_every_step(by_lease: bool) {
+        let mut finished_first = false;
+        for step in 0..32 {
+            let central = std::sync::Arc::new(open().await);
+            ready_peer(&central, "reset-race", vec![hrm_service()]).await;
+            let key = central.peer_key_for("reset-race").await.unwrap();
+            let generation = central
+                .with_core(|core| core.connection_generation(&key))
+                .await;
+            let mut held = central.inner.core.lock().await;
+            let release = {
+                let central = std::sync::Arc::clone(&central);
+                tokio::spawn(async move {
+                    if by_lease {
+                        return central
+                            .release_connection_lease_report(
+                                "reset-race",
+                                "lease-a",
+                                OpControl::unbounded(),
+                            )
+                            .await
+                            .map(|report| report.connection_generation);
+                    }
+                    central
+                        .disconnect_report("reset-race", "lease-a", OpControl::unbounded(), false)
+                        .await
+                        .map(|report| report.connection_generation)
+                })
+            };
+            settle().await;
+            for _ in 0..step {
+                drop(held);
+                held = central.inner.core.lock().await;
+                settle().await;
+            }
+            finished_first = release.is_finished();
+            let reset = {
+                let inner = std::sync::Arc::clone(&central.inner);
+                tokio::spawn(async move {
+                    super::adapter_reset(
+                        &inner,
+                        crate::boundary::AdapterLossCause::PoweredOff,
+                        None,
+                        None,
+                    )
+                    .await;
+                })
+            };
+            settle().await;
+            drop(held);
+            match release.await.unwrap() {
+                Ok(released) => assert_eq!(released, generation, "step {step}"),
+                Err(error) => assert_eq!(
+                    error.code(),
+                    BleErrorCode::OperationReset,
+                    "step {step}: {error:?}"
+                ),
+            }
+            reset.await.unwrap();
+            if finished_first {
+                break;
+            }
+        }
+        assert!(finished_first, "the reset was tried at every step");
+    }
+
+    async fn settle() {
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]

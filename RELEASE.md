@@ -280,6 +280,8 @@ Publication uses the existing trusted publisher; never publish from a laptop.
 
 This patch stops the shared core from recording a loss in ordered streams that
 keep running when another notification consumer of the same peer closes.
+It also completes a connection release that an adapter reset overtakes, so a
+connection supervisor reconnects when Bluetooth returns.
 Upgrade JavaScript, the Tauri plugin and mobile native artifacts together. The
 regression uses a synthetic radio with the Apple and Android checkpoint
 behavior; it does not qualify a physical radio.

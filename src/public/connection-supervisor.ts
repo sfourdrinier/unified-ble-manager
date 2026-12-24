@@ -310,7 +310,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
             // original connection retained. Use the normal retry budget and
             // backoff before another adapter-ready cycle can try that same
             // release again; an already-ready adapter must not busy-loop.
-            this.lastError = toBleError(cleanup.failures[0]?.error)
+            this.lastError = cleanupError(cleanup)
             this.waitForAdapter = true
             this.attempt += 1
             if (this.attemptLimitReached()) {
@@ -322,7 +322,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
             if ((await this.waitForDelay(delayMs)) === 'stop') break
             continue
           } else {
-            this.lastError = toBleError(cleanup.failures[0]?.error)
+            this.lastError = cleanupError(cleanup)
             this.stopRequested = true
             break
           }
@@ -342,7 +342,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
           if (this.pauseCleanupRequired || this.paused) {
             const cleanup = await this.cleanupCurrentConnection()
             if (cleanup.state === 'release-failed') {
-              this.lastError = toBleError(cleanup.failures[0]?.error)
+              this.lastError = cleanupError(cleanup)
               this.stopRequested = true
               break
             }
@@ -482,7 +482,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
           this.activeConnection = result.connection
           this.connectionGeneration = extractGeneration(result.connection)
           const cleanup = await this.cleanupCurrentConnection()
-          if (cleanup.state === 'release-failed') this.lastError = toBleError(cleanup.failures[0]?.error)
+          if (cleanup.state === 'release-failed') this.lastError = cleanupError(cleanup)
         }
       })
       this.activeAbort = null
@@ -509,7 +509,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
       this.connectionGeneration = extractGeneration(outcome.connection)
       const cleanup = await this.cleanupCurrentConnection()
       if (cleanup.state === 'release-failed') {
-        this.lastError = toBleError(cleanup.failures[0]?.error)
+        this.lastError = cleanupError(cleanup)
         return 'cleanup-failed'
       }
       return 'interrupted'
@@ -538,14 +538,14 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
           ])
         )
         if (configured.kind === 'control' || configured.value.kind === 'lifecycle') {
+          let adapterLost = false
           if (configured.kind === 'value' && configured.value.kind === 'lifecycle') {
             const lifecycle = configured.value.value
             if (lifecycle.kind === 'failure') {
               this.lastError = lifecycle.error
               this.stopRequested = true
-            } else if (lifecycle.event.cause === 'adapter-loss') {
-              this.attempt -= 1
-              this.waitForAdapter = true
+            } else {
+              adapterLost = lifecycle.event.cause === 'adapter-loss'
             }
           }
           const lateBarrier = configurePromise
@@ -578,8 +578,13 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
             })
           const cleanup = await this.cleanupCurrentConnection()
           if (cleanup.state === 'release-failed') {
-            this.lastError = toBleError(cleanup.failures[0]?.error)
+            if (adapterLost && this.retainUntilAdapterReturns(cleanup)) return 'interrupted'
+            this.lastError = cleanupError(cleanup)
             return 'cleanup-failed'
+          }
+          if (adapterLost) {
+            this.attempt -= 1
+            this.waitForAdapter = true
           }
           return 'interrupted'
         }
@@ -590,16 +595,19 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
         // loss already observed during setup. Preserve that physical fact;
         // a stale handle without a terminal lifecycle event remains terminal.
         const disconnectedDuringSetup = this.observedSetupDisconnect()
+        const adapterLost =
+          isAdapterLossDuringSetup(this.lastError) || disconnectedDuringSetup?.cause === 'adapter-loss'
         const cleanup = await this.cleanupCurrentConnection()
         if (cleanup.state === 'release-failed') {
-          this.lastError = toBleError(cleanup.failures[0]?.error)
+          if (adapterLost && this.retainUntilAdapterReturns(cleanup)) return 'interrupted'
+          this.lastError = cleanupError(cleanup)
           return 'cleanup-failed'
         }
         // One decision per event on every host (owner decision, 5.0): a
         // link lost during setup backs off and reconnects like any other
         // link loss; an adapter lost during setup waits for the adapter,
         // then reconnects. Any other configure failure is the application's.
-        if (isAdapterLossDuringSetup(this.lastError) || disconnectedDuringSetup?.cause === 'adapter-loss') {
+        if (adapterLost) {
           this.attempt -= 1
           this.waitForAdapter = true
         } else if (this.lastError.code !== 'connection.lost' && disconnectedDuringSetup === null) {
@@ -609,14 +617,16 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
       }
     }
     if (this.stopRequested || this.paused || this.pauseCleanupRequired || this.setupDisconnect !== null) {
-      if (this.observedSetupDisconnect()?.cause === 'adapter-loss') {
-        this.attempt -= 1
-        this.waitForAdapter = true
-      }
+      const adapterLost = this.observedSetupDisconnect()?.cause === 'adapter-loss'
       const cleanup = await this.cleanupCurrentConnection()
       if (cleanup.state === 'release-failed') {
-        this.lastError = toBleError(cleanup.failures[0]?.error)
+        if (adapterLost && this.retainUntilAdapterReturns(cleanup)) return 'interrupted'
+        this.lastError = cleanupError(cleanup)
         return 'cleanup-failed'
+      }
+      if (adapterLost) {
+        this.attempt -= 1
+        this.waitForAdapter = true
       }
       return 'interrupted'
     }
@@ -644,20 +654,25 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
     this.transition('disconnecting', null, null, null)
     const cleanup = await this.cleanupCurrentConnection()
     if (cleanup.state === 'release-failed') {
-      if (next.event.cause === 'adapter-loss' && isRetryableAdapterLossCleanup(cleanup)) {
-        // `operation.reset` means this release did not happen, rather than
-        // that it happened successfully. Retain the connection and make the
-        // next adapter-ready cycle retry its cleanup before reconnecting.
-        this.lastError = toBleError(cleanup.failures[0]?.error)
-        this.adapterLossCleanupRetryPending = true
-        this.attempt -= 1
-        this.waitForAdapter = true
-        return 'retry'
-      }
-      this.lastError = toBleError(cleanup.failures[0]?.error)
+      if (next.event.cause === 'adapter-loss' && this.retainUntilAdapterReturns(cleanup)) return 'retry'
+      this.lastError = cleanupError(cleanup)
       return 'terminal'
     }
     return 'retry'
+  }
+
+  /**
+   * `operation.reset` means a release did not happen, rather than that it
+   * happened successfully. Retain the connection and make the next
+   * adapter-ready cycle retry its cleanup before reconnecting.
+   */
+  private retainUntilAdapterReturns(cleanup: PublicCleanupRecord): boolean {
+    if (this.stopRequested || !isRetryableAdapterLossCleanup(cleanup)) return false
+    this.lastError = cleanupError(cleanup)
+    this.adapterLossCleanupRetryPending = true
+    this.attempt -= 1
+    this.waitForAdapter = true
+    return true
   }
 
   private observedSetupDisconnect() {
@@ -796,7 +811,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
       this.unregister()
       return
     }
-    this.lastError = toBleError(cleanup.failures[0]?.error)
+    this.lastError = cleanupError(cleanup)
     this.transition('cleanup-failed', null, null, cleanup)
   }
 
@@ -904,7 +919,7 @@ class ConnectionSupervisorImpl<Session> implements ConnectionSupervisor<Session>
     if (!(await this.awaitBarrierOrStop(cleanupBarrier))) return false
     const cleanup = await cleanupBarrier
     if (cleanup.state === 'release-failed') {
-      this.lastError = toBleError(cleanup.failures[0]?.error)
+      this.lastError = cleanupError(cleanup)
       this.stopRequested = true
       return false
     }
@@ -972,6 +987,18 @@ function toBleError(error: unknown): BleError {
   const publicError = rehydratePublicError(error)
   if (publicError instanceof BleError) return publicError
   return new BleError('connection.failed', 'connection', 'connection-supervisor.attempt')
+}
+
+/** The first failure of a cleanup, as the owner of the resource reported it. */
+function cleanupError(cleanup: PublicCleanupRecord): BleError {
+  const error = cleanup.failures[0]?.error
+  if (error === undefined) return toBleError(error)
+  return new BleError(error.code, error.domain, error.operation, {
+    platform: error.platform,
+    retryability: error.retryability,
+    commit: error.commit ?? null,
+    ...(error.orderedFailure === undefined ? {} : { orderedFailure: error.orderedFailure })
+  })
 }
 
 function cleanupFailure(resourceKind: string, error: unknown, operation: string): PublicCleanupRecord['failures'] {

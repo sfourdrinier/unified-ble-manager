@@ -6,7 +6,7 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
-## [5.4.1] - 2026-12-23
+## [5.4.1] - 2026-12-24
 
 - Stop reporting missing data in a stream that keeps running when another
   notification consumer of the same peer closes. Closing one asks the platform
@@ -14,6 +14,13 @@ All notable changes to `unified-ble-manager` are documented here.
   its tail uncertain, and the core recorded that as a loss of unknown scope.
   Values around a checkpoint were always delivered. Real losses, a retired
   member's uncertain tail and terminal evidence are unchanged.
+- Reconnect after Bluetooth is switched off and on when the adapter reset
+  overtakes a connection release. The release answered `connection.stale`, so
+  a connection supervisor stopped for good. It now answers with what the reset
+  did: released, or the reset's own failed disconnect. A supervisor also waits
+  for the adapter when this happens while `configure` is still running.
+- Report the owner's own error in a connection supervisor's `lastError` when
+  releasing a connection fails, instead of a generic `connection.failed`.
 
 ## [5.4.0] - 2026-12-17
 

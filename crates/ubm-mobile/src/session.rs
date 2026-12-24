@@ -3667,6 +3667,78 @@ impl MobileSession {
         Ok(result)
     }
 
+    /// Wait for the reset that ended this lease's attachment to report what it released. False
+    /// when this session's lease for the peer changed first (`exact` leases may share a peer).
+    async fn reset_observed(
+        &self,
+        peer: &str,
+        owner: &OwnedLease,
+        exact: bool,
+        ctl: &OpControl,
+    ) -> Result<bool, DesktopError> {
+        let wait = async {
+            loop {
+                let notified = self.state.reset_changed.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                {
+                    let leases = lock(&self.state.leases);
+                    if lock(&self.state.reset_leases).contains_key(&owner.admission) {
+                        return Ok(true);
+                    }
+                    if !exact && leases.get(peer) != Some(owner) {
+                        return Ok(false);
+                    }
+                }
+                notified.await;
+            }
+        };
+        bounded(ctl, "connection.disconnect.reset-observation", wait).await
+    }
+
+    /// Release this lease in the core. A reset that overtakes the release owns its result, which is
+    /// the native disconnect the reset itself asked for.
+    async fn release_owned_lease(
+        &self,
+        peer: &str,
+        name: &str,
+        owner: &OwnedLease,
+        exact: bool,
+        ctl: OpControl,
+    ) -> Result<(), DesktopError> {
+        let central = &self.host.central;
+        // The reset wakes the release's own ticket, so the wait for its result needs another.
+        let observation = OpControl::new(ctl.budget, OpTicket::new());
+        let released = central
+            .release_connection_lease_exact(peer, name, &owner.admission, ctl)
+            .await
+            .map(|_| ());
+        let overtaken = owner.attachment != central.attachment()
+            && released.as_ref().err().is_none_or(|failure| {
+                matches!(
+                    failure.code(),
+                    BleErrorCode::ConnectionStale | BleErrorCode::OperationReset
+                )
+            });
+        if overtaken
+            && let Err(failure) = self.reset_observed(peer, owner, exact, &observation).await
+        {
+            return released.and(Err(failure));
+        }
+        if released.is_ok() && !overtaken {
+            return released;
+        }
+        let mut ended = lock(&self.state.reset_leases);
+        match ended.get(&owner.admission) {
+            Some((_, _, Some(failure))) => Err(failure.clone()),
+            Some((_, _, None)) => {
+                ended.remove(&owner.admission);
+                Ok(())
+            }
+            None => released,
+        }
+    }
+
     async fn disconnect_exact_leader(
         &self,
         peer: &str,
@@ -3711,20 +3783,7 @@ impl MobileSession {
         };
         let central = &self.host.central;
         if owner.attachment != central.attachment() {
-            let wait = async {
-                loop {
-                    let notified = self.state.reset_changed.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    if lock(&self.state.reset_leases).contains_key(&owner.admission) {
-                        return Ok(());
-                    }
-                    notified.await;
-                }
-            };
-            if let Err(failure) =
-                bounded(&ctl, "connection.disconnect.reset-observation", wait).await
-            {
+            if let Err(failure) = self.reset_observed(peer, &owner, true, &ctl).await {
                 return connection_cleanup_record(&failure);
             }
             let failure = lock(&self.state.reset_leases)
@@ -3733,17 +3792,16 @@ impl MobileSession {
             if let Some(failure) = failure {
                 return connection_cleanup_record(&failure);
             }
-        } else if let Err(failure) = central
-            .release_connection_lease_exact(peer, name, &owner.admission, ctl)
-            .await
-        {
-            let reset = lock(&self.state.reset_leases)
-                .get(&owner.admission)
-                .map(|(_, _, failure)| failure.clone());
-            match reset {
-                Some(Some(failure)) => return connection_cleanup_record(&failure),
-                Some(None) => {}
-                None => return connection_cleanup_record(&failure),
+        } else {
+            #[cfg(test)]
+            self.state
+                .pause_publication_for_test("exact-disconnect-before-central-release")
+                .await;
+            if let Err(failure) = self
+                .release_owned_lease(peer, name, &owner, true, ctl)
+                .await
+            {
+                return connection_cleanup_record(&failure);
             }
         }
         let replacement = {
@@ -4489,29 +4547,22 @@ impl MobileSession {
                     .as_ref()
                     .filter(|owned| owned.attachment != central.attachment())
                 {
-                    let wait = async {
-                        loop {
-                            let notified = self.state.reset_changed.notified();
-                            tokio::pin!(notified);
-                            notified.as_mut().enable();
-                            {
-                                let leases = lock(&self.state.leases);
-                                let ended = lock(&self.state.reset_leases);
-                                if ended.contains_key(&owned.admission) {
-                                    return Ok(());
-                                }
-                                if leases.get(&peer_id) != Some(owned) {
-                                    return Err(error(BleErrorCode::OperationReset, BleErrorDomain::Cleanup,
-                                        "connection.disconnect.reset-observation")
-                                        .with_detail("the original lease changed before reset cleanup was observed"));
-                                }
-                            }
-                            notified.await;
-                        }
-                    };
-                    if let Err(failure) =
-                        bounded(&ctl, "connection.disconnect.reset-observation", wait).await
-                    {
+                    let observed = self
+                        .reset_observed(&peer_id, owned, false, &ctl)
+                        .await
+                        .and_then(|observed| {
+                            observed.then_some(()).ok_or_else(|| {
+                                error(
+                                    BleErrorCode::OperationReset,
+                                    BleErrorDomain::Cleanup,
+                                    "connection.disconnect.reset-observation",
+                                )
+                                .with_detail(
+                                    "the original lease changed before reset cleanup was observed",
+                                )
+                            })
+                        });
+                    if let Err(failure) = observed {
                         return Ok(connection_cleanup_record(&failure));
                     }
                 }
@@ -4563,8 +4614,8 @@ impl MobileSession {
                     );
                     return Ok(connection_cleanup_record(&failure));
                 };
-                let release = central
-                    .release_connection_lease_exact(&peer_id, &core_lease, &owner.admission, ctl)
+                let release = self
+                    .release_owned_lease(&peer_id, &core_lease, owner, false, ctl)
                     .await;
                 // Exercise a structured central error at the public-result boundary;
                 // today's mobile native completion cannot yet carry one.
@@ -4585,17 +4636,7 @@ impl MobileSession {
                         }
                         Ok(cleanup_record(Vec::new()))
                     }
-                    Err(error) => {
-                        let mut ended = lock(&self.state.reset_leases);
-                        match ended.get(&owner.admission) {
-                            Some((_, _, Some(failure))) => Ok(connection_cleanup_record(failure)),
-                            Some((_, _, None)) => {
-                                ended.remove(&owner.admission);
-                                Ok(cleanup_record(Vec::new()))
-                            }
-                            None => Ok(connection_cleanup_record(&error)),
-                        }
-                    }
+                    Err(error) => Ok(connection_cleanup_record(&error)),
                 }
             }
             Body::Control {
@@ -6813,12 +6854,12 @@ impl MobileSession {
                 .map(|(peer, lease)| (peer.clone(), lease.clone()))
                 .collect();
             for (peer_id, lease) in leases {
-                match host
-                    .central
-                    .release_connection_lease_exact(
+                match self
+                    .release_owned_lease(
                         &peer_id,
                         &lease.name,
-                        &lease.admission,
+                        &lease,
+                        false,
                         OpControl::unbounded(),
                     )
                     .await
@@ -8233,6 +8274,120 @@ mod scan_stop_race_tests {
             "{failure}"
         );
         assert!(lock(&session.state.subscriptions).contains_key("hr"));
+        host.shutdown().await;
+    }
+
+    /// The adapter reset ends the lease in the core while its native disconnect is still running:
+    /// the release answers with what that disconnect does, never with its own stale admission.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_release_overtaken_by_a_reset_answers_with_the_resets_own_disconnect() {
+        for exact in [false, true] {
+            for fails in [false, true] {
+                overtaken_release(exact, fails).await;
+            }
+        }
+    }
+
+    async fn overtaken_release(exact: bool, fails: bool) {
+        use crate::test_common::*;
+        use serde_json::json;
+        let radio = Scripted::polar();
+        let (host, _) = open(&radio, MobilePlatform::Apple).await;
+        let session = if exact {
+            host.admit_session("overtaken-release", "ubm-mobile-wire/4", "{}")
+                .unwrap()
+                .0
+        } else {
+            host.open_session("overtaken-release").unwrap()
+        };
+        host.ingest(crate::RadioIngress::Advertisement(crate::Advertisement {
+            peer_id: POLAR.into(),
+            address: Some(POLAR.into()),
+            ..Default::default()
+        }));
+        let connected = ok(&call(
+            &session,
+            "connection.connect",
+            &json!({"peerId":POLAR,"lease":"old","operationId":"connect"}).to_string(),
+        )
+        .await);
+        let mut release = json!({"peerId":POLAR,"lease":"old","operationId":"release"});
+        if exact {
+            release["releaseIdentity"] = connected["releaseIdentity"].clone();
+        }
+        let gate = hold_publication(
+            &session,
+            if exact {
+                "exact-disconnect-before-central-release"
+            } else {
+                "disconnect-before-central-release"
+            },
+        );
+        let releasing = {
+            let session = session.clone();
+            tokio::spawn(async move {
+                call(&session, "connection.disconnect", &release.to_string()).await
+            })
+        };
+        let limit = std::time::Duration::from_secs(5);
+        tokio::time::timeout(limit, gate.entered.notified())
+            .await
+            .unwrap();
+        radio.set_responder(Box::new(|request| match request {
+            crate::RadioRequest::Disconnect { .. } => Reply::Hold,
+            request => polar_responder(request),
+        }));
+        let attachment = host.inner.central.attachment();
+        let mut off = adapter_on();
+        off.power = crate::AdapterPower::Off;
+        host.ingest(crate::RadioIngress::AdapterState(off));
+        tokio::time::timeout(limit, async {
+            while host.inner.central.attachment() == attachment
+                || radio
+                    .held_of(crate::radio::RequestKind::Disconnect)
+                    .is_empty()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        gate.resume.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !releasing.is_finished(),
+            "the reset has not released it yet"
+        );
+        for id in radio.held_of(crate::radio::RequestKind::Disconnect) {
+            radio.answer(
+                id,
+                if fails {
+                    crate::RadioCompletion::Failed(crate::PlatformFailure::new(
+                        crate::FailureKind::Platform,
+                        "injected disconnect failure",
+                    ))
+                } else {
+                    crate::RadioCompletion::Unit
+                },
+            );
+        }
+        let cleanup = ok(&tokio::time::timeout(limit, releasing)
+            .await
+            .unwrap()
+            .unwrap());
+        if fails {
+            assert_eq!(
+                cleanup["state"], "release-failed",
+                "exact {exact}: {cleanup}"
+            );
+            assert!(
+                cleanup.to_string().contains("injected disconnect failure"),
+                "exact {exact}: {cleanup}"
+            );
+        } else {
+            assert_eq!(cleanup["state"], "released", "exact {exact}: {cleanup}");
+            assert!(!lock(&session.state.leases).contains_key(POLAR));
+        }
         host.shutdown().await;
     }
 
