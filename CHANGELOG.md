@@ -6,6 +6,15 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
+## [5.4.1] - 2026-12-23
+
+- Stop reporting missing data in a stream that keeps running when another
+  notification consumer of the same peer closes. Closing one asks the platform
+  for a checkpoint in every ordered stream of that peer; Apple and Android mark
+  its tail uncertain, and the core recorded that as a loss of unknown scope.
+  Values around a checkpoint were always delivered. Real losses, a retired
+  member's uncertain tail and terminal evidence are unchanged.
+
 ## [5.4.0] - 2026-12-17
 
 - Add a standalone ARM64 Android runtime for native Rust applications and a
