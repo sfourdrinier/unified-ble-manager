@@ -573,7 +573,18 @@ describe('public connection supervisor', () => {
     const current = connection()
     current.release.mockResolvedValue({
       state: 'release-failed',
-      failures: [{ resourceKind: 'connection', error: { code: 'platform.failure' } }]
+      failures: [
+        {
+          resourceKind: 'connection',
+          error: {
+            code: 'platform.failure',
+            domain: 'connection',
+            operation: 'direct-gatt.connection.disconnect',
+            platform: null,
+            retryability: 'never'
+          }
+        }
+      ]
     })
     const ble = manager(current)
     const supervisor = createConnectionSupervisor(ble, 'peer-1', {
@@ -666,6 +677,77 @@ describe('public connection supervisor', () => {
     await expect(supervisor.stop()).resolves.toMatchObject({ state: 'released' })
     expect(first.release).toHaveBeenCalledTimes(3)
   })
+
+  test.each(['configure throws', 'configure is still pending'])(
+    'reconnects when the adapter goes off during setup and its reset interrupts the release: %s',
+    async kind => {
+      const setup = deferred()
+      const loss = deferred()
+      const first = connection()
+      first.lifecycleEvents = {
+        [Symbol.asyncIterator]: () => ({
+          next: () => loss.promise,
+          return: async () => ({ done: true, value: undefined })
+        })
+      }
+      first.release
+        .mockResolvedValueOnce({
+          state: 'release-failed',
+          failures: [
+            {
+              resourceKind: 'connection',
+              error: {
+                code: 'operation.reset',
+                domain: 'connection',
+                operation: 'direct-gatt.connection.disconnect',
+                platform: null,
+                retryability: 'never'
+              }
+            }
+          ]
+        })
+        .mockResolvedValueOnce({ state: 'released', failures: [] })
+      const second = connection()
+      const ble = manager(first)
+      ble.connect.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+      let configured = 0
+      const supervisor = createConnectionSupervisor(ble, 'adapter-reset-during-setup', {
+        retry: { initialDelayMs: 0, maximumDelayMs: 0, multiplier: 1, jitter: 0 },
+        configure: () => {
+          configured += 1
+          return configured === 1 ? setup.promise : Promise.resolve('session')
+        }
+      })
+
+      supervisor.start()
+      for (let turn = 0; turn < 100 && configured === 0; turn += 1) await wait(1)
+      const interrupted = new BleError('operation.reset', 'gatt', 'gatt.discover')
+      if (kind === 'configure throws') setup.reject(interrupted)
+      else {
+        loss.resolve({
+          done: false,
+          value: {
+            kind: 'connection-lifecycle',
+            previous: 'connected',
+            current: 'lost',
+            cause: 'adapter-loss',
+            connectionGeneration: 'generation-1',
+            sequence: 2
+          }
+        })
+        await wait(5)
+        setup.reject(interrupted)
+      }
+      for (let turn = 0; turn < 200 && ble.connect.mock.calls.length !== 2; turn += 1) await wait(1)
+      for (let turn = 0; turn < 100 && supervisor.snapshot.state !== 'connected'; turn += 1) await wait(1)
+
+      expect(supervisor.snapshot.state).toBe('connected')
+      expect(first.release).toHaveBeenCalledTimes(2)
+      expect(ble.adapter.waitUntilReady).toHaveBeenCalled()
+      expect(first.release.mock.invocationCallOrder[1]).toBeLessThan(ble.connect.mock.invocationCallOrder[1])
+      await supervisor.stop()
+    }
+  )
 
   test('does not reconnect after an adapter-loss cleanup failure that is not an operation reset', async () => {
     const loss = deferred()
@@ -763,7 +845,10 @@ describe('public connection supervisor', () => {
         return: async () => ({ done: true, value: undefined })
       })
     }
-    const cleanupError = new BleError('platform.failure', 'connection', 'direct-gatt.connection.disconnect', {
+    const cleanupError = {
+      code: 'platform.failure',
+      domain: 'connection',
+      operation: 'direct-gatt.connection.disconnect',
       platform: {
         domain: 'bluez',
         code: 'org.bluez.Error.Failed',
@@ -771,7 +856,7 @@ describe('public connection supervisor', () => {
         metadata: { interface: 'org.bluez.Device1' }
       },
       retryability: 'never'
-    })
+    }
     const cleanupFailure = {
       state: 'release-failed',
       failures: [
