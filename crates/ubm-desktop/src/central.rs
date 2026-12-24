@@ -4020,24 +4020,9 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 if matches!(owner.phase(), Phase::Closing | Phase::Terminal) {
                     return Ok((OrderedIngressReceipt::Terminalized, true));
                 }
-                if *uncertain_tail {
-                    owner.admit_loss(
-                        &source.generation,
-                        collection_id,
-                        ubm_core::ordered_notifications::LossScope::Unknown,
-                        ubm_core::ordered_notifications::LossUnit::Values,
-                        None,
-                        None,
-                    )?;
-                }
-                Ok((
-                    if matches!(owner.phase(), Phase::Closing | Phase::Terminal) {
-                        OrderedIngressReceipt::Terminalized
-                    } else {
-                        OrderedIngressReceipt::Admitted
-                    },
-                    false,
-                ))
+                // The source keeps running: what the platform has not delivered yet
+                // follows this point in the same stream, so nothing is lost here.
+                Ok((OrderedIngressReceipt::Admitted, false))
             });
             let (receipt, already_terminal) = match transition {
                 Ok(result) => result,
@@ -26728,7 +26713,7 @@ mod adapter_tests {
                     }
                 )
                 .unwrap(),
-            Receipt::PendingCapacity
+            Receipt::Admitted
         );
         for id in [101, 102] {
             for (ordinal, expected) in [(4, vec![1, 2]), (9, vec![3, 4])] {
@@ -26998,12 +26983,7 @@ mod adapter_tests {
             .unwrap();
         assert!(matches!(
             central.poll_mobile_ordered_ingress(11, &source).unwrap(),
-            Poll::Record(Record::Loss {
-                scope: LossScope::Unknown,
-                count: None,
-                bytes: None,
-                ..
-            })
+            Poll::Empty
         ));
         let rejected = ubm_core::ordered_notifications::RejectedLoss {
             scope: LossScope::Unknown,

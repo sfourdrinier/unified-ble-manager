@@ -1709,6 +1709,11 @@ Dropped controls increase a separate count and mark the tail uncertain.
 Never infer a number of missing measurements from a control count. Preserve
 source loss records separately from subscriber overflow.
 
+A platform checkpoint in a source that keeps running is not a loss, even when
+the platform marks its tail uncertain: values not yet delivered follow it in
+the same source. An uncertain tail is loss evidence only for a source or
+member that ends there.
+
 Prepare returns the same immutable prefix until acknowledgement. Cancellation
 of a wait does not consume it. Accepted counts admissions, including controls
 and the terminal. Delivered counts acknowledged records. Durable advances
