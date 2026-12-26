@@ -276,6 +276,13 @@ Qualify the exact candidate through the required local and cross-platform gates,
 independent review and sealed-package checks before tagging current `main`.
 Publication uses the existing trusted publisher; never publish from a laptop.
 
+## Releasing 5.4.2
+
+This patch lets an owner release a lost connection after another owner has
+reconnected the same peer, so it can join the restored link. Upgrade JavaScript,
+the Tauri plugin and mobile native artifacts together. The regressions use a
+synthetic radio; they do not qualify a physical radio.
+
 ## Releasing 5.4.1
 
 This patch stops the shared core from recording a loss in ordered streams that
@@ -1354,7 +1361,7 @@ a green publish job and a package a consumer can actually install are not the
 same claim.
 
 ```sh
-version=5.4.1
+version=5.4.2
 
 npm view "unified-ble-manager@$version" version
 npm view unified-ble-manager dist-tags --json
@@ -1375,8 +1382,8 @@ Then verify:
 - its attached tarball/SBOM/license artifacts correspond to the release
   workflow output;
 - a clean consumer, in a directory outside this repository, can install
-  `unified-ble-manager@5.4.1` explicitly and import the documented host
-  entrypoints. A separate bare install must select npm `latest` (`5.4.1` after
+  `unified-ble-manager@5.4.2` explicitly and import the documented host
+  entrypoints. A separate bare install must select npm `latest` (`5.4.2` after
   stable publication). For RC verification, pin the actual numbered candidate
   instead and verify `next` separately. This
   catches a packaging gap the repository's

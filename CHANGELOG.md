@@ -6,6 +6,8 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
+## [5.4.2] - 2026-12-25
+
 - Release a lost connection after another owner has reconnected the same peer.
   The release answered `connection.stale` on every retry while the new link was
   up, so the first owner could never release or join the restored link. It now
