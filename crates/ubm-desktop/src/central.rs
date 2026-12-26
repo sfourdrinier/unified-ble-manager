@@ -7466,30 +7466,31 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 // session reaches disposal. There is no live admission left
                 // to fence in that case, but only the exact admission
                 // captured at loss may consume the receipt: peer/lease names
-                // are reusable across connection generations.
-                if matches!(
-                    core.connection_state(&peer_key),
-                    None | Some(
-                        ConnectionState::Disconnected
-                            | ConnectionState::Lost
-                            | ConnectionState::Invalid
+                // are reusable across connection generations. Another owner may
+                // have reconnected the peer since; its link is not this lease's.
+                let key = (peer_key.clone(), lease.to_owned());
+                let receipts = &mut *lock_std(&self.inner.retired_leases);
+                let captured = receipts
+                    .get(&key)
+                    .map(|receipt| receipt.admission.as_ref() == Some(admission));
+                if captured == Some(false)
+                    && matches!(
+                        core.connection_state(&peer_key),
+                        None | Some(
+                            ConnectionState::Disconnected
+                                | ConnectionState::Lost
+                                | ConnectionState::Invalid
+                        )
                     )
-                ) {
-                    let key = (peer_key.clone(), lease.to_owned());
-                    let receipts = &mut *lock_std(&self.inner.retired_leases);
-                    if let Some(receipt) = receipts.get(&key) {
-                        if receipt.admission.as_ref() == Some(admission) {
-                            receipts.remove(&key)
-                        } else {
-                            return Err(contract_error(
-                                BleErrorCode::ConnectionStale,
-                                BleErrorDomain::Connection,
-                                "connection.release.admission",
-                            ));
-                        }
-                    } else {
-                        None
-                    }
+                {
+                    return Err(contract_error(
+                        BleErrorCode::ConnectionStale,
+                        BleErrorDomain::Connection,
+                        "connection.release.admission",
+                    ));
+                }
+                if captured == Some(true) {
+                    receipts.remove(&key)
                 } else {
                     None
                 }
@@ -24923,6 +24924,52 @@ mod adapter_tests {
                 .contains_key(&(peer_key, "lease-a".into())),
             "the consumed receipt cannot authorize a later owner"
         );
+        central.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exact_release_finishes_after_another_owner_reconnected_the_lost_link() {
+        let central = open().await;
+        central
+            .boundary()
+            .push_event(advertisement("shared-peer"))
+            .expect("synthetic event admission failed");
+        let (_, lost) = central
+            .connect_with_admission("shared-peer", "lease-a", OpControl::unbounded())
+            .await
+            .expect("first owner");
+        central.remote_peer_loss("shared-peer").await.unwrap();
+        let (_, current) = central
+            .connect_with_admission("shared-peer", "lease-b", OpControl::unbounded())
+            .await
+            .expect("second owner reconnects first");
+
+        central
+            .release_connection_lease_exact("shared-peer", "lease-a", &lost, OpControl::unbounded())
+            .await
+            .expect("the lost link ended this lease");
+        assert!(
+            central.boundary().link_connected("shared-peer"),
+            "the second owner's link stays up"
+        );
+        let again = central
+            .release_connection_lease_exact("shared-peer", "lease-a", &lost, OpControl::unbounded())
+            .await
+            .expect_err("the receipt is consumed once");
+        assert_eq!(again.code(), BleErrorCode::ConnectionStale);
+        assert!(
+            central
+                .release_connection_lease_exact(
+                    "shared-peer",
+                    "lease-b",
+                    &current,
+                    OpControl::unbounded(),
+                )
+                .await
+                .expect("the second owner releases its own link"),
+            "the last lease releases the link"
+        );
+        assert!(!central.boundary().link_connected("shared-peer"));
         central.shutdown().await;
     }
 
