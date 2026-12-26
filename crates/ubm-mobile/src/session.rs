@@ -8866,6 +8866,66 @@ mod scan_stop_race_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn v4_a_lost_link_releases_after_another_session_reconnected_the_peer() {
+        use crate::test_common::*;
+        use serde_json::json;
+        let radio = Scripted::polar();
+        let (host, _) = open(&radio, MobilePlatform::Apple).await;
+        let (app, _) = host
+            .admit_session("app", "ubm-mobile-wire/4", "{}")
+            .unwrap();
+        let (hub, _) = host
+            .admit_session("hub", "ubm-mobile-wire/4", "{}")
+            .unwrap();
+        host.ingest(crate::RadioIngress::Advertisement(crate::Advertisement {
+            peer_id: POLAR.into(),
+            address: None,
+            ..Default::default()
+        }));
+        let connect = json!({"peerId":POLAR,"lease":"one","operationId":"connect"}).to_string();
+        let lost = ok(&call(&app, "connection.connect", &connect).await);
+        ok(&call(&hub, "connection.connect", &connect).await);
+        host.ingest(crate::RadioIngress::Connection {
+            peer_id: POLAR.into(),
+            connected: false,
+            status: None,
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while hub.peer_record(POLAR).await.unwrap().connection_state
+                == Some(ConnectionState::Connected)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the link loss is observed");
+        let reconnect = json!({"peerId":POLAR,"lease":"two","operationId":"reconnect"}).to_string();
+        let current = ok(&call(&hub, "connection.connect", &reconnect).await);
+        assert_ne!(
+            lost["connectionGeneration"],
+            current["connectionGeneration"]
+        );
+
+        let release =
+            json!({"peerId":POLAR,"lease":"one","releaseIdentity":lost["releaseIdentity"]})
+                .to_string();
+        let released = ok(&call(&app, "connection.disconnect", &release).await);
+        assert_eq!(released["state"], "released", "{released}");
+        assert_eq!(
+            hub.peer_record(POLAR).await.unwrap().connection_state,
+            Some(ConnectionState::Connected),
+            "the other session's link stays up"
+        );
+        let rejoin = json!({"peerId":POLAR,"lease":"three","operationId":"rejoin"}).to_string();
+        let joined = ok(&call(&app, "connection.connect", &rejoin).await);
+        assert_eq!(
+            joined["connectionGeneration"], current["connectionGeneration"],
+            "the app joins the restored link"
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn v4_concurrent_disconnects_share_the_terminal_receipt() {
         use crate::test_common::*;
         use serde_json::json;
