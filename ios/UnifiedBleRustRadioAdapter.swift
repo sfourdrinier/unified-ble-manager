@@ -794,6 +794,12 @@ final class UnifiedBleRustRadioAdapter: NSObject, MobilePlatformRadio, OwnedCore
     }
   }
 
+  private func forgetSubscriptions(peer: String) {
+    for subscription in subscriptionsById.values.filter({ $0.instance.peerId == peer }) {
+      forgetSubscription(subscription.identifier)
+    }
+  }
+
   private func retireNotificationReceiptRouteIfIdle(_ route: NotificationReceiptRoute) {
     guard route.retired, !route.slots.contains(where: { $0.busy }), route.coalescedOverflow == nil else { return }
     guard notificationReceiptRoutes[route.subscription.identifier] === route else { return }
@@ -1781,10 +1787,7 @@ final class UnifiedBleRustRadioAdapter: NSObject, MobilePlatformRadio, OwnedCore
           self.establishedNativeClaims.removeValue(forKey: peerId)
           self.orderedGroups?.disconnectGroups(peer: peerId)
           self.releaseOrderedActivations(peer: peerId, connection: generation)
-          let retired = self.subscriptionsById.values.filter { $0.instance.peerId == peerId }
-          for subscription in retired {
-            self.forgetSubscription(subscription.identifier)
-          }
+          self.forgetSubscriptions(peer: peerId)
         }
         guard self.inFlight[id] == operationIdentifier else { return }
         self.finishUnit(id, error, verb: .disconnect)
@@ -2397,6 +2400,9 @@ final class UnifiedBleRustRadioAdapter: NSObject, MobilePlatformRadio, OwnedCore
     establishedNativeClaims.removeValue(forKey: peerIdentifier)
     orderedGroups?.disconnectGroups(peer: peerIdentifier)
     releaseOrderedActivations(peer: peerIdentifier, connection: expectedGeneration)
+    // CoreBluetooth calls back for none of them after this, and nothing else ends them: the core
+    // sends no disable or disconnect for a link that is already gone.
+    forgetSubscriptions(peer: peerIdentifier)
     ingest(.connectionScoped(
       peerId: peerIdentifier,
       expectedGeneration: expectedGeneration,

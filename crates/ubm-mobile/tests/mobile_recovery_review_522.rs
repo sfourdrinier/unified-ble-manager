@@ -34,7 +34,6 @@ struct State {
     next_batch: u64,
     barriers: HashSet<(u64, u64)>,
     no_effect_ready: bool,
-    disable_attempts: usize,
     release_barrier: bool,
     release_close: bool,
 }
@@ -144,17 +143,6 @@ impl PlatformRadio for Radio {
             R::OrderedEnableSettlement { .. } => C::OrderedEnableStatus(
                 ubm_mobile::OrderedEnableStatus::Enabled(ObservedDelivery::Notification),
             ),
-            R::DisableNotifications { .. } if matches!(self.mode, Mode::NoEffectCleanup) => {
-                s.disable_attempts += 1;
-                if s.disable_attempts == 1 {
-                    C::Failed(ubm_mobile::PlatformFailure::new(
-                        ubm_mobile::FailureKind::Platform,
-                        "transient cleanup failure",
-                    ))
-                } else {
-                    C::Unit
-                }
-            }
             R::OrderedBarrier {
                 group_id,
                 barrier_id,
@@ -656,7 +644,7 @@ async fn lost_barrier_replies_recover(mode: Mode, owner: &str) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn disposal_retires_no_effect_open_before_worker_and_retries_real_claim_cleanup() {
+async fn disposal_retires_no_effect_open_before_worker_and_owes_no_disable() {
     let owner =
         OrderedAdmissionOwner::negotiate_v2("12345678-1234-4abc-8def-000000005225").unwrap();
     let radio = Radio::new(owner, Mode::NoEffectCleanup);
@@ -669,45 +657,25 @@ async fn disposal_retires_no_effect_open_before_worker_and_retries_real_claim_cl
     // No clock advance occurs between abandonment and disposal: the worker's
     // initial 500 ms scan cannot be the caller that retires the native open.
     let disposal = call(&session, "session.dispose", json!({})).await;
-    assert_eq!(disposal["state"], "release-failed");
+    // The group itself stays recoverable until an observer collects it below.
+    assert_eq!(disposal["state"], "release-failed", "{disposal}");
     assert!(
         started.elapsed() < Duration::from_millis(500),
         "worker scan may have run before disposal"
     );
-    {
-        let state = radio.state.lock().unwrap();
-        let retired = state
-            .requests
-            .iter()
-            .position(|request| matches!(request, R::OrderedOpenV2(OR::Acknowledge { .. })))
-            .expect("disposal did not retire native open");
-        let disable = state
-            .requests
-            .iter()
-            .position(|request| matches!(request, R::DisableNotifications { .. }))
-            .expect("central claim cleanup did not run");
-        assert!(
-            retired < disable,
-            "native retirement must precede failed claim cleanup"
-        );
-        assert_eq!(
-            state.disable_attempts, 1,
-            "first central cleanup must fail once"
-        );
-    }
-
-    for _ in 0..20 {
-        tokio::time::advance(Duration::from_secs(1)).await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        if radio.state.lock().unwrap().disable_attempts >= 2 {
-            break;
-        }
-    }
+    let requests = radio.requests();
     assert!(
-        radio.state.lock().unwrap().disable_attempts >= 2,
-        "worker forgot central cleanup after native receipt retirement"
+        requests
+            .iter()
+            .any(|request| matches!(request, R::OrderedOpenV2(OR::Acknowledge { .. }))),
+        "disposal did not retire native open"
+    );
+    // The open never happened natively, so nothing was enabled.
+    assert!(
+        !requests
+            .iter()
+            .any(|request| matches!(request, R::DisableNotifications { .. })),
+        "nothing was enabled that could be disabled"
     );
     let observer = host.open_session("no-effect-observer").unwrap();
     call(&observer, "gatt.ordered.reclaim", json!({"peerId":common::POLAR,"collectionId":reserved["collectionId"],"reclaimCapability":reserved["reclaimCapability"]})).await;

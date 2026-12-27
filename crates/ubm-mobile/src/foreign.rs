@@ -3324,6 +3324,12 @@ impl RadioBoundary for ForeignRadio {
         })
     }
 
+    /// Preparing asks nothing of the platform. iOS refuses to disable what it never enabled, and
+    /// Android what has no link, so asking would leave the subscription owed for good.
+    fn retains_prepared_notification(&self) -> bool {
+        false
+    }
+
     fn reserve_ordered_notification(
         &self,
         lease: &ubm_desktop::boundary::OrderedSourceLease,
