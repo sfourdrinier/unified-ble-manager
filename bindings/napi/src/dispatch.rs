@@ -727,6 +727,12 @@ impl RadioBoundary for DispatchRadio {
             }
         }
     }
+    fn retains_prepared_notification(&self) -> bool {
+        match self {
+            Self::Radio(radio) => radio.retains_prepared_notification(),
+            Self::Synthetic(radio) => radio.retains_prepared_notification(),
+        }
+    }
     async fn dispatch_prepared_notification(
         &self,
         prepared: &ubm_desktop::boundary::PreparedNotificationActivation,

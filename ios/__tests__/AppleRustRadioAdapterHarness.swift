@@ -1868,6 +1868,52 @@ final class Harness {
     } catch { return check(false, "partial receipt acknowledgement") }
   }
 
+  /// A sensor that keeps leaving: each link subscribes five times and ends, the last subscription
+  /// still unanswered. A link that ended must not hold any of the 64 routes.
+  func repeatedLinkLossRouteChecks() {
+    final class Sink: UnifiedBleRustRadioSink {
+      var completions: [UInt64: MobileRadioCompletion] = [:]
+      func complete(requestId: UInt64, completion: MobileRadioCompletion) -> String { completions[requestId] = completion; return "delivered" }
+      func ingest(ingress: MobileRadioIngress) -> String { "accepted" }
+    }
+    let driver = ScriptedDriver(), sink = Sink(), adapter = UnifiedBleRustRadioAdapter(driver: driver)
+    check(adapter.bind(sink: sink), "bind link loss sink")
+    func wait(_ what: String, _ done: @escaping () -> Bool) {
+      let deadline = Date().addingTimeInterval(10)
+      while Date() < deadline {
+        if driver.onQueue(done) { return }
+        Thread.sleep(forTimeInterval: 0.001)
+      }
+      check(false, "\(what) was not observed")
+    }
+    let members = 5
+    for link in 1...40 {
+      let first = UInt64(link * 100)
+      adapter.submit(request: .connect(id: first, peerId: "p", autoConnect: false, preferredPhy: [], expectedGeneration: "gen-\(link)"))
+      wait("connect \(link)") { sink.completions[first] != nil }
+      for member in 1...members {
+        let id = first + UInt64(member), outstanding = member == members
+        driver.onQueue { driver.holdSubscribes = outstanding }
+        adapter.submit(request: .enableNotifications(id: id, instance: MobileInstance(peerId: "p", serviceUuid: "180D",
+          serviceOccurrence: 0, characteristicUuid: "2A37", characteristicOccurrence: UInt64(member)), epoch: UInt64(link),
+          requested: nil, preferred: nil))
+        if outstanding {
+          wait("subscription \(member) of link \(link)") { driver.subscribeCompletions[driver.subscriptionIdentifier(Int(id))] != nil || sink.completions[id] != nil }
+          check(driver.onQueue { sink.completions[id] } == nil, "link \(link) was refused its last subscription")
+        } else {
+          wait("subscription \(member) of link \(link)") { sink.completions[id] != nil }
+          check(driver.onQueue { sink.completions[id] } == .notifyEnabled(delivery: "unknown"), "link \(link) was refused subscription \(member)")
+        }
+      }
+      // CoreBluetooth's order: the outstanding operation fails, then the disconnect is delivered.
+      driver.onQueue {
+        let identifier = driver.subscriptionIdentifier(Int(first) + members)
+        driver.subscribeCompletions.removeValue(forKey: identifier)?(NSError(domain: CBErrorDomain, code: 6))
+        adapter.protocolRadioDidDisconnectPeer("p", error: NSError(domain: CBErrorDomain, code: 6))
+      }
+    }
+  }
+
   func notificationRouteAdmissionReceiptChecks() {
     final class Sink: UnifiedBleRustAcknowledgedFailureSink {
       var completions: [UInt64: MobileRadioCompletion] = [:]
@@ -4844,6 +4890,7 @@ enum AppleRustRadioAdapterHarness {
     }
     if ProcessInfo.processInfo.environment["UBM_APPLE_ROUTE_RECEIPT_ONLY"] == "1" {
       Harness().notificationRouteAdmissionReceiptChecks()
+      Harness().repeatedLinkLossRouteChecks()
       print("[AppleRustRadioAdapterHarness] route receipt admission checks passed (scripted radio).")
       return
     }
@@ -4874,6 +4921,7 @@ enum AppleRustRadioAdapterHarness {
       return
     }
     Harness().notificationRouteAdmissionReceiptChecks()
+    Harness().repeatedLinkLossRouteChecks()
     Harness().durableFailureOverflowSpoolCheck()
     Harness().globalDurableFailureSpoolInterleavingCheck()
     Harness().v4RestartReplaysPendingReceiptBeforeFinalConfirmationCheck()

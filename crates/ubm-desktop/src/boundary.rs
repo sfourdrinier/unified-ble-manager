@@ -1691,6 +1691,11 @@ pub trait RadioBoundary: Send + Sync + 'static {
             ))
         }
     }
+    /// Whether a prepared activation holds something native before its enable is dispatched, which a
+    /// rollback must then release. Without it an activation that never started owes no disable.
+    fn retains_prepared_notification(&self) -> bool {
+        true
+    }
     /// Dispatch the prepared enable while preserving the backend's late-result ownership.
     fn dispatch_prepared_notification(
         &self,

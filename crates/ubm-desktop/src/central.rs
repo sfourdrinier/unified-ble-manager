@@ -10591,6 +10591,11 @@ impl<B: RadioBoundary> DesktopCentral<B> {
             return Ok(());
         }
         let pre_enable = claim.drive_enable && claim.phase != OrderedClaimPhase::Acquired;
+        // Every dispatched enable has an origin receipt. One without it only prepared.
+        let native_retained = claim.phase != OrderedClaimPhase::Admitted
+            && (self.inner.boundary.retains_prepared_notification()
+                || lock_std(&self.inner.ordered_physical_origins)
+                    .contains_key(&(claim.scope.clone(), claim.epoch)));
         let disable = {
             let mut core = self.inner.core.lock().await;
             let mut out = batch();
@@ -10626,7 +10631,7 @@ impl<B: RadioBoundary> DesktopCentral<B> {
                 None,
             )
             .await?;
-        } else if pre_enable && claim.phase != OrderedClaimPhase::Admitted {
+        } else if pre_enable && native_retained {
             // The native owner may have retained a target before its prepare
             // waiter returned. Publish its exact retry key before awaiting.
             lock_std(&self.inner.retained_enablements).insert(activation, claim.scope.clone());

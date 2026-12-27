@@ -6,6 +6,15 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
+## [5.4.3] - 2026-12-26
+
+- Release an ordered recording whose link is lost while it is still
+  subscribing. The core asked the phone to disable subscriptions it had never
+  enabled; the phone refused, so the recording stayed unreleased and its owner
+  could not reconnect until the app restarted.
+- Free a lost link's notification routes on Apple. Each lost link kept its
+  routes, so an owner with five subscriptions was refused on the 13th link.
+
 ## [5.4.2] - 2026-12-25
 
 - Release a lost connection after another owner has reconnected the same peer.
