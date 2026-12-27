@@ -6,6 +6,8 @@ All notable changes to `unified-ble-manager` are documented here.
 
 ## [Unreleased]
 
+## [5.4.3] - 2026-12-26
+
 - Release an ordered recording whose link is lost while it is still
   subscribing. The core asked the phone to disable subscriptions it had never
   enabled; the phone refused, so the recording stayed unreleased and its owner
